@@ -1,6 +1,18 @@
+<p align="center">
+  <img src="public/icons/logo.svg" width="84" height="84" alt="FlowStudio Logo" />
+</p>
+
 # FlowStudio — Chrome Extension Tự động hóa Video trên Google Flow
 
 Tiện ích mở rộng **Google Chrome Extension (Manifest V3 — Side Panel)** giúp bạn tự động hóa tạo hàng loạt ảnh, tạo nhiều clip video có giọng đọc Tiếng Việt và ghép thành một video **`.mp4`** hoàn chỉnh trực tiếp trên **`https://flow.google.com/?pli=1`** mà **không cần deploy hay chạy backend server riêng**.
+
+---
+
+## Giao diện Extension (Side Panel)
+
+| Kịch bản & Gemini AI | Storyboard (Ảnh & Video từng cảnh) | Xuất Video `.mp4` & Nhật ký |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/script-tab.png" width="260" alt="Tab Kịch bản & Gemini AI" /> | <img src="docs/screenshots/storyboard-tab.png" width="260" alt="Tab Storyboard 3 cảnh" /> | <img src="docs/screenshots/export-tab.png" width="260" alt="Tab Xuất Video MP4" /> |
 
 ---
 
