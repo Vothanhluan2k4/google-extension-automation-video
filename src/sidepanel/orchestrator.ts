@@ -87,6 +87,24 @@ export async function openOrFocusFlowTab(flowUrl?: string): Promise<FlowTabInfo>
   }
 }
 
+async function fetchMediaUrlAsBlob(url: string, fallbackMime: string): Promise<Blob> {
+  let res = await fetch(url, { credentials: 'omit' }).catch(() => null);
+  if (!res || !res.ok) {
+    res = await fetch(url, { credentials: 'include' });
+  }
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} khi tải media từ Google Flow`);
+  }
+  const blob = await res.blob();
+  if (blob.size === 0) {
+    throw new Error('File media tải về từ Google Flow bị rỗng (0 bytes).');
+  }
+  if (!blob.type && fallbackMime) {
+    return new Blob([blob], { type: fallbackMime });
+  }
+  return blob;
+}
+
 async function runOnFlowTab(
   request: PortRequest,
   onLog: (level: LogEntry['level'], msg: string) => void
@@ -175,7 +193,13 @@ async function runOnFlowTab(
       if (ev.type === 'DONE') {
         settled = true;
         cleanup();
-        void dataUrlToBlob(ev.dataUrl).then(resolve, reject);
+        if (ev.mediaUrl) {
+          void fetchMediaUrlAsBlob(ev.mediaUrl, ev.mimeType).then(resolve, reject);
+        } else if (ev.dataUrl) {
+          void dataUrlToBlob(ev.dataUrl).then(resolve, reject);
+        } else {
+          reject(new Error('Không nhận được dữ liệu media từ tab Flow.'));
+        }
       } else if (ev.type === 'PAUSE_FOR_USER') {
         settled = true;
         cleanup();

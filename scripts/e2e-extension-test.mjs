@@ -64,6 +64,10 @@ async function main() {
     manifest.host_permissions?.includes('https://generativelanguage.googleapis.com/*'),
     'dist/manifest.json must allow https://generativelanguage.googleapis.com/*'
   );
+  assert.ok(
+    manifest.host_permissions?.includes('https://storage.googleapis.com/*'),
+    'dist/manifest.json must allow https://storage.googleapis.com/*'
+  );
 
   const contentJs = fs.readFileSync(path.join(DIST_DIR, 'content.js'), 'utf8');
   assert.equal(
@@ -456,6 +460,134 @@ async function main() {
       runImageRes.promptValue.includes('without asking follow-up questions'),
       'Expected direct zero-question prompt framing'
     );
+
+    // Run RUN_VIDEO through the port handler and verify auto-approve + nested <video><source> + CORS-free mediaUrl
+    await mockFlowPage.route('https://storage.googleapis.com/**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'video/mp4',
+        body: Buffer.from([0x00, 0x00, 0x00, 0x18]),
+      });
+    });
+
+    const runVideoRes = await mockFlowPage.evaluate(async () => {
+      window.__alwaysApproveClicks = 0;
+      window.__approveClicks = 0;
+      window.__rejectClicks = 0;
+
+      const sendBtn = document.getElementById('btn-send');
+      const onVideoSend = (e) => {
+        if (!e.isTrusted && !e.__fromMock) return;
+        const card = document.createElement('div');
+        card.id = 'approval-card';
+        card.innerHTML = `
+          <div>Bạn có muốn tôi bắt đầu tạo 1 video này với chi phí là 24 tín dụng không?</div>
+          <button id="btn-approve" type="button">✓ Phê duyệt</button>
+          <button id="btn-always-approve" type="button">✓ Luôn phê duyệt trong dự án</button>
+          <button id="btn-reject" type="button">× Từ chối</button>
+        `;
+        document.getElementById('gallery').appendChild(card);
+
+        document.getElementById('btn-approve').addEventListener('click', () => {
+          window.__approveClicks++;
+        });
+        document.getElementById('btn-reject').addEventListener('click', () => {
+          window.__rejectClicks++;
+        });
+        document.getElementById('btn-always-approve').addEventListener('click', () => {
+          window.__alwaysApproveClicks++;
+          card.remove();
+          // Leave lingering "Đang tạo" chat text & unrelated progressbar while appending nested <video><source>
+          const chatMsg = document.createElement('div');
+          chatMsg.textContent = 'Mình đang tạo video 8 giây cho bạn...';
+          const unrelatedProgress = document.createElement('div');
+          unrelatedProgress.setAttribute('role', 'progressbar');
+          unrelatedProgress.style.cssText = 'width:40px;height:8px;';
+          unrelatedProgress.textContent = 'Đang tạo...';
+          const vid = document.createElement('video');
+          const source = document.createElement('source');
+          source.src = 'https://storage.googleapis.com/flow-test/scene1.mp4';
+          vid.appendChild(source);
+          document.getElementById('gallery').appendChild(chatMsg);
+          document.getElementById('gallery').appendChild(unrelatedProgress);
+          document.getElementById('gallery').appendChild(vid);
+        });
+      };
+
+      const prevSend = window.chrome.runtime.sendMessage;
+      window.chrome.runtime.sendMessage = (msg) => {
+        if (msg?.type === 'BG_TRUSTED_CLICK') {
+          const card = document.getElementById('approval-card');
+          if (!card) {
+            const promptEl = document.getElementById('flow-prompt');
+            promptEl.value = '';
+            onVideoSend({ isTrusted: true, __fromMock: true });
+            return Promise.resolve({ ok: true });
+          }
+        }
+        return prevSend(msg);
+      };
+
+      return await new Promise((resolve) => {
+        const port = {
+          name: 'flow-automation',
+          onMessage: {
+            addListener(cb) {
+              port._onMessage = cb;
+            },
+          },
+          postMessage(ev) {
+            if (ev.type === 'DONE' || ev.type === 'ERROR' || ev.type === 'PAUSE_FOR_USER') {
+              resolve({
+                finalEvent: ev,
+                alwaysApproveClicks: window.__alwaysApproveClicks,
+                approveClicks: window.__approveClicks,
+                rejectClicks: window.__rejectClicks,
+              });
+            }
+          },
+        };
+        window.__testOnConnect(port);
+        port._onMessage({
+          type: 'RUN_VIDEO',
+          requestId: 'test-vid-1',
+          mode: 'image_to_video',
+          prompt: 'Avo wakes up in cozy kitchen',
+          aspectRatio: '9:16',
+          startFrameDataUrl: null,
+          endFrameDataUrl: null,
+          referenceDataUrls: [],
+          timeoutMs: 12000,
+          selectors: {
+            flowUrl: 'https://flow.google.com/?pli=1',
+            newProjectButton: ['button:has-text("Dự án mới")'],
+            imageModeTab: ['button[role="tab"]:has-text("Image")'],
+            videoModeTab: ['button[role="tab"]:has-text("Video")'],
+            framesToVideoTab: [],
+            ingredientsTab: [],
+            promptTextarea: ['textarea[placeholder*="Bạn muốn tạo gì" i]', 'textarea'],
+            attachButton: ['button[aria-label*="Thêm" i]'],
+            fileUploadInput: ['input[type="file"]'],
+            aspectRatioButton: ['button[aria-label*="aspect" i]'],
+            aspect16x9Option: ['[role="option"]:has-text("16:9")'],
+            aspect9x16Option: ['[role="option"]:has-text("9:16")'],
+            generateButton: ['button[aria-label*="Gửi" i]', 'button[type="submit"]'],
+            generatingIndicator: ['[role="progressbar"]'],
+            latestResultMedia: ['video[src]', 'main img'],
+            downloadButton: [],
+            errorToast: ['[role="alert"]'],
+          },
+        });
+      });
+    });
+    assert.equal(runVideoRes.finalEvent.type, 'DONE', `Expected RUN_VIDEO DONE, got ${JSON.stringify(runVideoRes.finalEvent)}`);
+    assert.equal(
+      runVideoRes.finalEvent.mediaUrl,
+      'https://storage.googleapis.com/flow-test/scene1.mp4',
+      'Expected https:// video result to be returned via mediaUrl for CORS-free Side Panel fetch'
+    );
+    assert.equal(runVideoRes.alwaysApproveClicks, 1, 'Expected auto-approve to click "Luôn phê duyệt trong dự án"');
+    assert.equal(runVideoRes.rejectClicks, 0, 'Reject button must NEVER be clicked');
 
     const passiveResult = await mockFlowPage.evaluate(() => {
       let out = null;

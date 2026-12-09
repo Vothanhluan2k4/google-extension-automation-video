@@ -194,8 +194,12 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     for (const sel of selectors) {
       for (const el of querySelectorWithHasText(sel)) {
         const src = getMediaElementSrc(el);
-        if (src) out.add(src);
+        if (src && src !== 'about:blank') out.add(src);
       }
+    }
+    for (const el of queryAllDeep(document, 'video, video source')) {
+      const src = getMediaElementSrc(el);
+      if (src && src !== 'about:blank') out.add(src);
     }
     return out;
   }
@@ -206,34 +210,43 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     kind: 'image' | 'video'
   ): string | null {
     const found: string[] = [];
+    const seen = new Set<string>();
+
+    const checkEl = (el: Element) => {
+      const tag = el.tagName.toLowerCase();
+      if (kind === 'video') {
+        if (tag !== 'video' && tag !== 'source') return;
+      } else {
+        if (tag !== 'img') return;
+        const img = el as HTMLImageElement;
+        const srcCheck = img.currentSrc || img.getAttribute('src') || '';
+        if (srcCheck.startsWith('data:image/svg')) return;
+        if (!img.complete || img.naturalWidth < 200 || img.naturalHeight < 200) {
+          return;
+        }
+      }
+      const src = getMediaElementSrc(el);
+      if (src && src !== 'about:blank' && !prevUrls.has(src) && !seen.has(src)) {
+        seen.add(src);
+        found.push(src);
+      }
+    };
+
     for (const sel of selectors) {
       for (const el of querySelectorWithHasText(sel)) {
-        const tag = el.tagName.toLowerCase();
-        if (kind === 'video') {
-          if (tag !== 'video' && tag !== 'source') continue;
-        } else {
-          if (tag !== 'img') continue;
-          const img = el as HTMLImageElement;
-          const srcCheck = img.currentSrc || img.getAttribute('src') || '';
-          if (srcCheck.startsWith('data:image/svg')) continue;
-          if (!img.complete || img.naturalWidth < 200 || img.naturalHeight < 200) {
-            continue;
-          }
-        }
-        const src = getMediaElementSrc(el);
-        if (src && !prevUrls.has(src)) {
-          found.push(src);
-        }
+        checkEl(el);
+      }
+    }
+    if (kind === 'video') {
+      for (const el of queryAllDeep(document, 'video, video source')) {
+        checkEl(el);
       }
     }
     return found.length > 0 ? found[found.length - 1] : null;
   }
 
   async function fetchSrcAsDataUrl(src: string): Promise<{ dataUrl: string; mimeType: string }> {
-    const res = await fetch(
-      src,
-      src.startsWith('http') ? { credentials: 'include' } : undefined
-    );
+    const res = await fetch(src);
     if (!res.ok) throw new Error(`HTTP ${res.status} khi tải kết quả từ Flow`);
     const blob = await res.blob();
     const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -716,6 +729,88 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     return { radios, feedbackBtns };
   }
 
+  function findApproveButton(
+    clickedSet: WeakSet<Element>
+  ): { el: HTMLElement; label: string } | null {
+    const candidates = queryAllDeep(
+      document,
+      'button, [role="button"], [role="option"], [role="menuitem"]'
+    );
+    const alwaysMatches: Array<{ el: HTMLElement; label: string }> = [];
+    const singleMatches: Array<{ el: HTMLElement; label: string }> = [];
+
+    for (const el of candidates) {
+      if (clickedSet.has(el) || !isElementVisible(el) || isElementDisabled(el)) {
+        continue;
+      }
+      const raw = ((el as HTMLElement).innerText || el.textContent || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const normalized = raw.replace(/^(?:check|done|✓|✔|\s)+/i, '').trim();
+      if (!normalized || normalized.length > 60) continue;
+
+      const lower = normalized.toLowerCase();
+      if (/từ chối|reject|deny|cancel|hủy|decline/i.test(lower)) {
+        continue;
+      }
+
+      if (/luôn phê duyệt|always approve/i.test(lower)) {
+        alwaysMatches.push({ el: el as HTMLElement, label: normalized });
+      } else if (
+        /^(?:phê duyệt|chấp nhận|approve|confirm)$/i.test(lower) ||
+        /\b(?:phê duyệt|approve)\b/i.test(lower)
+      ) {
+        singleMatches.push({ el: el as HTMLElement, label: normalized });
+      }
+    }
+
+    if (alwaysMatches.length > 0) {
+      return alwaysMatches[alwaysMatches.length - 1];
+    }
+    if (singleMatches.length > 0) {
+      return singleMatches[singleMatches.length - 1];
+    }
+    return null;
+  }
+
+  async function tryAutoApprove(
+    clickedSet: WeakSet<Element>,
+    postEvent: (ev: PortEvent) => void,
+    kind: 'image' | 'video'
+  ): Promise<boolean> {
+    const match = findApproveButton(clickedSet);
+    if (!match) return false;
+
+    clickedSet.add(match.el);
+    postEvent({
+      type: 'LOG',
+      level: 'info',
+      message: `[Flow Tab] Tự động bấm "${match.label}" để phê duyệt tạo ${
+        kind === 'video' ? 'video' : 'ảnh'
+      }...`,
+    });
+
+    clickButtonFully(match.el);
+    await sleep(450);
+
+    if (match.el.isConnected && isElementVisible(match.el) && !isElementDisabled(match.el)) {
+      try {
+        match.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      } catch {
+        // Ignore
+      }
+      const rect = match.el.getBoundingClientRect();
+      await sendBgMessage({
+        type: 'BG_TRUSTED_CLICK',
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+      });
+      await sleep(450);
+    }
+
+    return true;
+  }
+
   async function waitForResult(
     selectors: SelectorConfig,
     prevUrls: Set<string>,
@@ -728,6 +823,7 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     initialSignals: { radios: number; feedbackBtns: number }
   ): Promise<string> {
     const deadline = Date.now() + timeoutMs;
+    const clickedApprovals = new WeakSet<Element>();
     let prevSignals = initialSignals;
     let lastSubmitAt = Date.now();
     let autoConfirmCount = 0;
@@ -757,11 +853,27 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
         }
       }
 
-      const busy = await findFirstVisible(selectors.generatingIndicator, 300);
+      if (await tryAutoApprove(clickedApprovals, postEvent, kind)) {
+        lastSubmitAt = Date.now();
+        prevSignals = countClarificationSignals();
+        await sleep(1500);
+        continue;
+      }
+
       const newSrc = findNewMediaSrc(selectors.latestResultMedia, prevUrls, kind);
-      if (!busy && newSrc) {
+      if (newSrc) {
+        postEvent({
+          type: 'LOG',
+          level: 'info',
+          message:
+            kind === 'video'
+              ? '[Flow Tab] Đã phát hiện video mới, đang tải về để chuyển cảnh...'
+              : '[Flow Tab] Đã phát hiện ảnh mới, đang tải về...',
+        });
         return newSrc;
       }
+
+      const busy = await findFirstVisible(selectors.generatingIndicator, 300);
 
       if (!busy && !newSrc && autoConfirmCount < 2 && Date.now() - lastSubmitAt >= 8000) {
         const currSignals = countClarificationSignals();
@@ -878,8 +990,17 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
         req.prompt,
         initialSignals
       );
-      const { dataUrl, mimeType } = await fetchSrcAsDataUrl(newSrc);
-      postEvent({ type: 'DONE', requestId: req.requestId, dataUrl, mimeType });
+      if (newSrc.startsWith('http://') || newSrc.startsWith('https://')) {
+        postEvent({
+          type: 'DONE',
+          requestId: req.requestId,
+          mediaUrl: newSrc,
+          mimeType: 'image/png',
+        });
+      } else {
+        const { dataUrl, mimeType } = await fetchSrcAsDataUrl(newSrc);
+        postEvent({ type: 'DONE', requestId: req.requestId, dataUrl, mimeType });
+      }
     } catch (err) {
       if (err instanceof Error && err.message === '__PAUSED__') return;
       postEvent({
@@ -986,8 +1107,17 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
         req.prompt,
         initialSignals
       );
-      const { dataUrl, mimeType } = await fetchSrcAsDataUrl(newSrc);
-      postEvent({ type: 'DONE', requestId: req.requestId, dataUrl, mimeType });
+      if (newSrc.startsWith('http://') || newSrc.startsWith('https://')) {
+        postEvent({
+          type: 'DONE',
+          requestId: req.requestId,
+          mediaUrl: newSrc,
+          mimeType: 'video/mp4',
+        });
+      } else {
+        const { dataUrl, mimeType } = await fetchSrcAsDataUrl(newSrc);
+        postEvent({ type: 'DONE', requestId: req.requestId, dataUrl, mimeType });
+      }
     } catch (err) {
       if (err instanceof Error && err.message === '__PAUSED__') return;
       postEvent({

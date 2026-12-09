@@ -348,6 +348,8 @@ const LEGACY_BROAD_SELECTORS = new Set([
   'button:has-text("Create Video")',
   'button:has-text("Text to Video")',
   'button:has-text("Tạo")',
+  'div:has-text("Generating")',
+  'div:has-text("Đang tạo")',
 ]);
 
 function sanitizeSelectorsConfig(raw?: Partial<SelectorConfig>): SelectorConfig {
@@ -367,6 +369,16 @@ function sanitizeSelectorsConfig(raw?: Partial<SelectorConfig>): SelectorConfig 
     merged.generateButton,
     DEFAULT_SELECTORS.generateButton
   );
+  merged.generatingIndicator = cleanList(
+    merged.generatingIndicator,
+    DEFAULT_SELECTORS.generatingIndicator
+  );
+
+  if (!merged.latestResultMedia?.includes('video')) {
+    merged.latestResultMedia = Array.from(
+      new Set([...DEFAULT_SELECTORS.latestResultMedia, ...(merged.latestResultMedia ?? [])])
+    );
+  }
 
   if (!merged.promptTextarea?.includes('textarea[placeholder*="Bạn muốn tạo gì" i]')) {
     merged.promptTextarea = Array.from(

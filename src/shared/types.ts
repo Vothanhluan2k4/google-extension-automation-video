@@ -175,6 +175,6 @@ export type PortRequest = PortImageRequest | PortVideoRequest;
 
 export type PortEvent =
   | { type: 'LOG'; level: LogEntry['level']; message: string }
-  | { type: 'DONE'; requestId: string; dataUrl: string; mimeType: string }
+  | { type: 'DONE'; requestId: string; dataUrl?: string; mediaUrl?: string; mimeType: string }
   | { type: 'PAUSE_FOR_USER'; requestId: string; reason: string }
   | { type: 'ERROR'; requestId: string; message: string; retryable?: boolean };

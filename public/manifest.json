@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FlowStudio — Google Flow Video Automation",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Tự động tạo hàng loạt ảnh, clip video và ghép thành video hoàn chỉnh ngay trên Google Flow (flow.google.com).",
   "permissions": [
     "sidePanel",
@@ -15,7 +15,11 @@
   "host_permissions": [
     "https://flow.google.com/*",
     "https://labs.google/*",
-    "https://generativelanguage.googleapis.com/*"
+    "https://generativelanguage.googleapis.com/*",
+    "https://storage.googleapis.com/*",
+    "https://*.googleusercontent.com/*",
+    "https://*.googleapis.com/*",
+    "https://*.gstatic.com/*"
   ],
   "side_panel": {
     "default_path": "sidepanel.html"

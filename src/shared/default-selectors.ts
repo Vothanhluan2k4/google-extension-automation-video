@@ -88,12 +88,10 @@ export const DEFAULT_SELECTORS: SelectorConfig = {
   generatingIndicator: [
     '[role="progressbar"]',
     '[aria-busy="true"]',
-    'div:has-text("Generating")',
-    'div:has-text("Đang tạo")',
   ],
   latestResultMedia: [
-    'video[src]',
-    'video source[src]',
+    'video',
+    'video source',
     'img[src^="blob:"]',
     'img[src^="https://lh3."]',
     'img[src^="https://storage."]',
