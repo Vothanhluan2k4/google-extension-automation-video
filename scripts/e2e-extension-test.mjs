@@ -68,6 +68,14 @@ async function main() {
     manifest.host_permissions?.includes('https://storage.googleapis.com/*'),
     'dist/manifest.json must allow https://storage.googleapis.com/*'
   );
+  assert.ok(
+    manifest.host_permissions?.includes('https://*.googlevideo.com/*'),
+    'dist/manifest.json must allow https://*.googlevideo.com/*'
+  );
+  assert.ok(
+    manifest.host_permissions?.includes('https://*.google.com/*'),
+    'dist/manifest.json must allow https://*.google.com/*'
+  );
 
   const contentJs = fs.readFileSync(path.join(DIST_DIR, 'content.js'), 'utf8');
   assert.equal(
@@ -474,10 +482,12 @@ async function main() {
       window.__alwaysApproveClicks = 0;
       window.__approveClicks = 0;
       window.__rejectClicks = 0;
+      window.__videoCardAutoClicks = 0;
+      window.__videoSubmitCount = 0;
 
-      const sendBtn = document.getElementById('btn-send');
       const onVideoSend = (e) => {
         if (!e.isTrusted && !e.__fromMock) return;
+        window.__videoSubmitCount++;
         const card = document.createElement('div');
         card.id = 'approval-card';
         card.innerHTML = `
@@ -497,20 +507,45 @@ async function main() {
         document.getElementById('btn-always-approve').addEventListener('click', () => {
           window.__alwaysApproveClicks++;
           card.remove();
-          // Leave lingering "Đang tạo" chat text & unrelated progressbar while appending nested <video><source>
+          // Simulate exact live Flow behavior: chat says generation started + renders clickable thumbnail card with play icon
+          // and mounts <video> ONLY after that thumbnail card is clicked!
           const chatMsg = document.createElement('div');
-          chatMsg.textContent = 'Mình đang tạo video 8 giây cho bạn...';
-          const unrelatedProgress = document.createElement('div');
-          unrelatedProgress.setAttribute('role', 'progressbar');
-          unrelatedProgress.style.cssText = 'width:40px;height:8px;';
-          unrelatedProgress.textContent = 'Đang tạo...';
-          const vid = document.createElement('video');
-          const source = document.createElement('source');
-          source.src = 'https://storage.googleapis.com/flow-test/scene1.mp4';
-          vid.appendChild(source);
+          chatMsg.textContent =
+            'Quá trình tạo video của bạn đã bắt đầu. Bạn có thể hỏi lại mình sau ít phút để kiểm tra tiến độ nhé.';
+          const thumbCard = document.createElement('div');
+          thumbCard.id = 'video-thumb-card';
+          thumbCard.setAttribute('role', 'button');
+          thumbCard.style.cssText = 'width:120px;height:180px;cursor:pointer;position:relative;';
+          const playSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          playSvg.setAttribute('width', '20');
+          playSvg.setAttribute('height', '20');
+          const canvas = document.createElement('canvas');
+          canvas.width = 180;
+          canvas.height = 240;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#facc15';
+          ctx.fillRect(0, 0, 180, 240);
+          const thumbImg = document.createElement('img');
+          thumbImg.src = canvas.toDataURL('image/png');
+          thumbImg.style.cssText = 'width:120px;height:180px;';
+          thumbCard.appendChild(playSvg);
+          thumbCard.appendChild(thumbImg);
+          thumbCard.addEventListener('click', () => {
+            window.__videoCardAutoClicks++;
+            if (!document.getElementById('video-preview-dialog')) {
+              const dlg = document.createElement('div');
+              dlg.id = 'video-preview-dialog';
+              dlg.setAttribute('role', 'dialog');
+              const vid = document.createElement('video');
+              const source = document.createElement('source');
+              source.src = 'https://storage.googleapis.com/flow-test/scene1.mp4';
+              vid.appendChild(source);
+              dlg.appendChild(vid);
+              document.getElementById('gallery').appendChild(dlg);
+            }
+          });
+          document.getElementById('gallery').appendChild(thumbCard);
           document.getElementById('gallery').appendChild(chatMsg);
-          document.getElementById('gallery').appendChild(unrelatedProgress);
-          document.getElementById('gallery').appendChild(vid);
         });
       };
 
@@ -518,7 +553,8 @@ async function main() {
       window.chrome.runtime.sendMessage = (msg) => {
         if (msg?.type === 'BG_TRUSTED_CLICK') {
           const card = document.getElementById('approval-card');
-          if (!card) {
+          const thumb = document.getElementById('video-thumb-card');
+          if (!card && !thumb) {
             const promptEl = document.getElementById('flow-prompt');
             promptEl.value = '';
             onVideoSend({ isTrusted: true, __fromMock: true });
@@ -543,6 +579,8 @@ async function main() {
                 alwaysApproveClicks: window.__alwaysApproveClicks,
                 approveClicks: window.__approveClicks,
                 rejectClicks: window.__rejectClicks,
+                videoCardAutoClicks: window.__videoCardAutoClicks,
+                videoSubmitCount: window.__videoSubmitCount,
               });
             }
           },
@@ -557,7 +595,7 @@ async function main() {
           startFrameDataUrl: null,
           endFrameDataUrl: null,
           referenceDataUrls: [],
-          timeoutMs: 12000,
+          timeoutMs: 18000,
           selectors: {
             flowUrl: 'https://flow.google.com/?pli=1',
             newProjectButton: ['button:has-text("Dự án mới")'],
@@ -588,6 +626,8 @@ async function main() {
     );
     assert.equal(runVideoRes.alwaysApproveClicks, 1, 'Expected auto-approve to click "Luôn phê duyệt trong dự án"');
     assert.equal(runVideoRes.rejectClicks, 0, 'Reject button must NEVER be clicked');
+    assert.ok(runVideoRes.videoCardAutoClicks >= 1, 'Expected content.js to auto-click the video thumbnail card');
+    assert.equal(runVideoRes.videoSubmitCount, 1, 'Must NOT send duplicate clarification prompts while video is generating');
 
     const passiveResult = await mockFlowPage.evaluate(() => {
       let out = null;

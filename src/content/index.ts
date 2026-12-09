@@ -478,11 +478,71 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     return null;
   }
 
+  function dismissPreviewModalIfNeeded(promptBox: HTMLElement | null): void {
+    try {
+      const target = (document.activeElement as HTMLElement) || document.body;
+      target.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          code: 'Escape',
+          keyCode: 27,
+          which: 27,
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        })
+      );
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          code: 'Escape',
+          keyCode: 27,
+          which: 27,
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        })
+      );
+    } catch {
+      // Ignore
+    }
+
+    if (promptBox && isElementVisible(promptBox)) return;
+
+    const dialogs = queryAllDeep(document, '[role="dialog"], [aria-modal="true"]').filter((d) =>
+      isElementVisible(d)
+    );
+    for (const dlg of dialogs) {
+      const closeBtn = queryAllDeep(dlg, 'button, [role="button"]').find((btn) => {
+        if (!isElementVisible(btn) || isElementDisabled(btn)) return false;
+        const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+        const text = ((btn as HTMLElement).innerText || btn.textContent || '')
+          .trim()
+          .toLowerCase();
+        return (
+          text === '×' ||
+          text === '✕' ||
+          text === 'close' ||
+          /đóng|close|dismiss/i.test(label)
+        );
+      }) as HTMLElement | undefined;
+      if (closeBtn) {
+        closeBtn.click();
+        break;
+      }
+    }
+  }
+
   async function ensurePromptBox(
     selectors: SelectorConfig,
     postEvent: (ev: PortEvent) => void
   ): Promise<HTMLElement | null> {
     let promptBox = await findFirstVisible(selectors.promptTextarea, 2500);
+    if (promptBox) return promptBox;
+
+    dismissPreviewModalIfNeeded(null);
+    await sleep(400);
+    promptBox = await findFirstVisible(selectors.promptTextarea, 1500);
     if (promptBox) return promptBox;
 
     const newProjBtn = await findFirstVisible(selectors.newProjectButton, 1200);
@@ -811,6 +871,67 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     return true;
   }
 
+  function isVideoGenerationInProgressText(): boolean {
+    const text = (document.body?.innerText || '').toLowerCase();
+    return /quá trình tạo video của bạn đã bắt đầu|video generation has started|started generating your video|kiểm tra tiến độ/i.test(
+      text
+    );
+  }
+
+  function findNewVideoThumbnailTarget(prevImgNodes: WeakSet<Element>): HTMLElement | null {
+    const imgs = queryAllDeep(document, 'img');
+    const playCandidates: HTMLElement[] = [];
+    const fallbackCandidates: HTMLElement[] = [];
+
+    for (const node of imgs) {
+      if (prevImgNodes.has(node)) continue;
+      const img = node as HTMLImageElement;
+      if (!isElementVisible(img)) continue;
+      if (!img.complete || img.naturalWidth < 120 || img.naturalHeight < 120) continue;
+      const rect = img.getBoundingClientRect();
+      if (rect.width < 60 || rect.height < 60) continue;
+
+      let clickable: HTMLElement = img;
+      let hasPlayIndicator = false;
+      let curr: HTMLElement | null = img;
+      for (let depth = 0; depth < 4 && curr; depth++) {
+        const tag = curr.tagName.toLowerCase();
+        const role = curr.getAttribute('role') || '';
+        const cursor = window.getComputedStyle(curr).cursor;
+        if (
+          tag === 'button' ||
+          tag === 'a' ||
+          role === 'button' ||
+          cursor === 'pointer'
+        ) {
+          clickable = curr;
+        }
+        const playEl = curr.querySelector(
+          'svg, [aria-label*="play" i], [aria-label*="phát" i], [aria-label*="video" i]'
+        );
+        const currText = (curr.innerText || curr.textContent || '').toLowerCase();
+        if (playEl || /play_arrow|play_circle/i.test(currText)) {
+          hasPlayIndicator = true;
+        }
+        curr = curr.parentElement;
+      }
+
+      if (hasPlayIndicator) {
+        playCandidates.push(clickable);
+      } else {
+        fallbackCandidates.push(clickable);
+      }
+    }
+
+    if (playCandidates.length > 0) {
+      return playCandidates[playCandidates.length - 1];
+    }
+    if (fallbackCandidates.length > 0) {
+      return fallbackCandidates[fallbackCandidates.length - 1];
+    }
+    return null;
+  }
+
   async function waitForResult(
     selectors: SelectorConfig,
     prevUrls: Set<string>,
@@ -820,12 +941,14 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     requestId: string,
     promptBox: HTMLElement,
     originalPrompt: string,
-    initialSignals: { radios: number; feedbackBtns: number }
+    initialSignals: { radios: number; feedbackBtns: number },
+    prevImgNodes?: WeakSet<Element>
   ): Promise<string> {
     const deadline = Date.now() + timeoutMs;
     const clickedApprovals = new WeakSet<Element>();
     let prevSignals = initialSignals;
     let lastSubmitAt = Date.now();
+    let lastCardClickAt = 0;
     let autoConfirmCount = 0;
 
     await sleep(2000);
@@ -873,9 +996,69 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
         return newSrc;
       }
 
-      const busy = await findFirstVisible(selectors.generatingIndicator, 300);
+      // Google Flow renders completed videos as a clickable thumbnail card with a play icon
+      // and mounts <video> only after that card is clicked.
+      if (
+        kind === 'video' &&
+        prevImgNodes &&
+        ((lastCardClickAt === 0 && Date.now() - lastSubmitAt >= 5000) ||
+          (lastCardClickAt > 0 && Date.now() - lastCardClickAt >= 12000))
+      ) {
+        const card = findNewVideoThumbnailTarget(prevImgNodes);
+        if (card) {
+          lastCardClickAt = Date.now();
+          postEvent({
+            type: 'LOG',
+            level: 'info',
+            message:
+              '[Flow Tab] Phát hiện thẻ video mới trong hộp thoại, đang tự động mở để lấy video...',
+          });
+          clickButtonFully(card);
+          await sleep(1000);
+          let openedSrc = findNewMediaSrc(selectors.latestResultMedia, prevUrls, 'video');
+          if (openedSrc) {
+            postEvent({
+              type: 'LOG',
+              level: 'info',
+              message: '[Flow Tab] Đã mở và phát hiện video mới, đang tải về...',
+            });
+            return openedSrc;
+          }
 
-      if (!busy && !newSrc && autoConfirmCount < 2 && Date.now() - lastSubmitAt >= 8000) {
+          try {
+            card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          } catch {
+            // Ignore
+          }
+          const cRect = card.getBoundingClientRect();
+          await sendBgMessage({
+            type: 'BG_TRUSTED_CLICK',
+            x: cRect.left + cRect.width / 2,
+            y: cRect.top + cRect.height / 2,
+          });
+          await sleep(1500);
+          openedSrc = findNewMediaSrc(selectors.latestResultMedia, prevUrls, 'video');
+          if (openedSrc) {
+            postEvent({
+              type: 'LOG',
+              level: 'info',
+              message: '[Flow Tab] Đã mở và phát hiện video mới, đang tải về...',
+            });
+            return openedSrc;
+          }
+        }
+      }
+
+      const busy = await findFirstVisible(selectors.generatingIndicator, 300);
+      const videoAlreadyStarted = kind === 'video' && isVideoGenerationInProgressText();
+
+      if (
+        !busy &&
+        !newSrc &&
+        !videoAlreadyStarted &&
+        autoConfirmCount < 2 &&
+        Date.now() - lastSubmitAt >= 8000
+      ) {
         const currSignals = countClarificationSignals();
         if (
           currSignals.radios > prevSignals.radios ||
@@ -979,7 +1162,7 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     await submitPrompt(promptBox, selectors, postEvent, 'image');
 
     try {
-      const newSrc = await waitForResult(
+      const rawSrc = await waitForResult(
         selectors,
         prevUrls,
         req.timeoutMs,
@@ -990,6 +1173,7 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
         req.prompt,
         initialSignals
       );
+      const newSrc = rawSrc.startsWith('/') ? new URL(rawSrc, location.href).href : rawSrc;
       if (newSrc.startsWith('http://') || newSrc.startsWith('https://')) {
         postEvent({
           type: 'DONE',
@@ -1092,11 +1276,12 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     await sleep(350);
 
     const prevUrls = snapshotMediaUrls(selectors.latestResultMedia);
+    const prevImgNodes = new WeakSet<Element>(queryAllDeep(document, 'img'));
     const initialSignals = countClarificationSignals();
     await submitPrompt(promptBox, selectors, postEvent, 'video');
 
     try {
-      const newSrc = await waitForResult(
+      const rawSrc = await waitForResult(
         selectors,
         prevUrls,
         req.timeoutMs,
@@ -1105,8 +1290,10 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
         req.requestId,
         promptBox,
         req.prompt,
-        initialSignals
+        initialSignals,
+        prevImgNodes
       );
+      const newSrc = rawSrc.startsWith('/') ? new URL(rawSrc, location.href).href : rawSrc;
       if (newSrc.startsWith('http://') || newSrc.startsWith('https://')) {
         postEvent({
           type: 'DONE',
@@ -1118,6 +1305,8 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
         const { dataUrl, mimeType } = await fetchSrcAsDataUrl(newSrc);
         postEvent({ type: 'DONE', requestId: req.requestId, dataUrl, mimeType });
       }
+      await sleep(200);
+      dismissPreviewModalIfNeeded(promptBox);
     } catch (err) {
       if (err instanceof Error && err.message === '__PAUSED__') return;
       postEvent({

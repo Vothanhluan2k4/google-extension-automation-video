@@ -87,22 +87,68 @@ export async function openOrFocusFlowTab(flowUrl?: string): Promise<FlowTabInfo>
   }
 }
 
-async function fetchMediaUrlAsBlob(url: string, fallbackMime: string): Promise<Blob> {
-  let res = await fetch(url, { credentials: 'omit' }).catch(() => null);
-  if (!res || !res.ok) {
-    res = await fetch(url, { credentials: 'include' });
+async function fetchMediaUrlAsBlob(
+  url: string,
+  fallbackMime: string,
+  onLog: (level: LogEntry['level'], msg: string) => void
+): Promise<Blob> {
+  let host = '';
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    host = 'media-url';
   }
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} khi tải media từ Google Flow`);
+
+  const tryDirectFetch = async (): Promise<Blob | null> => {
+    for (const creds of ['include', 'omit'] as const) {
+      try {
+        const res = await fetch(url, { credentials: creds });
+        if (!res.ok) continue;
+        const blob = await res.blob();
+        if (blob.size > 0) {
+          return !blob.type && fallbackMime
+            ? new Blob([blob], { type: fallbackMime })
+            : blob;
+        }
+      } catch {
+        // Try next credentials mode
+      }
+    }
+    return null;
+  };
+
+  let blob = await tryDirectFetch();
+  if (blob) return blob;
+
+  // Brief retry once after 1s for transient CDN propagation
+  await new Promise((r) => setTimeout(r, 1000));
+  blob = await tryDirectFetch();
+  if (blob) return blob;
+
+  // Fallback to MV3 background Service Worker fetch
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    onLog('info', `Đang tải media dự phòng qua Service Worker (${host})...`);
+    try {
+      const bgRes = (await chrome.runtime.sendMessage({
+        type: 'BG_FETCH_MEDIA_URL',
+        url,
+      })) as { ok: boolean; dataUrl?: string; error?: string } | undefined;
+      if (bgRes?.ok && bgRes.dataUrl) {
+        return await dataUrlToBlob(bgRes.dataUrl);
+      }
+      if (bgRes?.error) {
+        throw new Error(bgRes.error);
+      }
+    } catch (err) {
+      throw new Error(
+        `Không tải được media từ ${host}: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
   }
-  const blob = await res.blob();
-  if (blob.size === 0) {
-    throw new Error('File media tải về từ Google Flow bị rỗng (0 bytes).');
-  }
-  if (!blob.type && fallbackMime) {
-    return new Blob([blob], { type: fallbackMime });
-  }
-  return blob;
+
+  throw new Error(`Không tải được media từ ${host} (Failed to fetch).`);
 }
 
 async function runOnFlowTab(
@@ -194,7 +240,10 @@ async function runOnFlowTab(
         settled = true;
         cleanup();
         if (ev.mediaUrl) {
-          void fetchMediaUrlAsBlob(ev.mediaUrl, ev.mimeType).then(resolve, reject);
+          void fetchMediaUrlAsBlob(ev.mediaUrl, ev.mimeType, onLog).then(
+            resolve,
+            reject
+          );
         } else if (ev.dataUrl) {
           void dataUrlToBlob(ev.dataUrl).then(resolve, reject);
         } else {

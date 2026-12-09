@@ -229,6 +229,47 @@ async function dispatchTrustedEnter(
   }
 }
 
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+async function fetchMediaUrlInBackground(
+  url: string
+): Promise<{ ok: boolean; dataUrl?: string; mimeType?: string; error?: string }> {
+  try {
+    let res = await fetch(url, { credentials: 'include' }).catch(() => null);
+    if (!res || !res.ok) {
+      res = await fetch(url, { credentials: 'omit' });
+    }
+    if (!res.ok) {
+      return { ok: false, error: `HTTP ${res.status}` };
+    }
+    const mimeType = res.headers.get('content-type') || 'application/octet-stream';
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength === 0) {
+      return { ok: false, error: 'Empty response (0 bytes)' };
+    }
+    const base64 = arrayBufferToBase64(buf);
+    return {
+      ok: true,
+      dataUrl: `data:${mimeType};base64,${base64}`,
+      mimeType,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.type !== 'string') return false;
 
@@ -295,6 +336,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return false;
     }
     void dispatchTrustedEnter(tabId, msg.x, msg.y).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'BG_FETCH_MEDIA_URL' && typeof msg.url === 'string') {
+    void fetchMediaUrlInBackground(msg.url).then(sendResponse);
     return true;
   }
 
