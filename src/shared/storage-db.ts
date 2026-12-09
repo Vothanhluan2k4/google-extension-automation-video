@@ -14,7 +14,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
   imageTimeoutMs: 180_000,
   videoTimeoutMs: 360_000,
   maxRetries: 2,
+  geminiApiKey: '',
+  geminiModel: 'gemini-3.5-flash-lite',
 };
+
+const DEPRECATED_GEMINI_MODELS = new Set([
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-2.0-flash',
+]);
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -305,12 +313,20 @@ function hasChromeStorage(): boolean {
 }
 
 export async function loadSettings(): Promise<AppSettings> {
+  let merged: AppSettings;
   if (hasChromeStorage()) {
     const data = await chrome.storage.local.get('appSettings');
-    return { ...DEFAULT_SETTINGS, ...(data.appSettings as Partial<AppSettings>) };
+    merged = { ...DEFAULT_SETTINGS, ...(data.appSettings as Partial<AppSettings>) };
+  } else {
+    const raw = localStorage.getItem('flowstudio_settings');
+    merged = raw
+      ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) }
+      : { ...DEFAULT_SETTINGS };
   }
-  const raw = localStorage.getItem('flowstudio_settings');
-  return raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } : { ...DEFAULT_SETTINGS };
+  if (!merged.geminiModel || DEPRECATED_GEMINI_MODELS.has(merged.geminiModel)) {
+    merged = { ...merged, geminiModel: DEFAULT_SETTINGS.geminiModel };
+  }
+  return merged;
 }
 
 export async function saveSettings(patch: Partial<AppSettings>): Promise<AppSettings> {

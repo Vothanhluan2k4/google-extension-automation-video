@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { generateStoryboardWithGemini } from '../shared/gemini-planner';
 import { splitScriptToScenes } from '../shared/script-splitter';
 import {
+  DEFAULT_SETTINGS,
   createProject,
   createScene,
   deleteMediaBlob,
@@ -9,13 +11,16 @@ import {
   getProject,
   listProjects,
   listScenes,
+  loadSettings,
   reorderScenes,
   resetStuckStatuses,
   saveMediaBlob,
+  saveSettings,
   updateProject,
   updateScene,
 } from '../shared/storage-db';
 import type {
+  AppSettings,
   FlowTabInfo,
   LogEntry,
   Project,
@@ -60,6 +65,14 @@ export default function App() {
   });
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [toast, setToast] = useState<string | null>(null);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((curr) => (curr === msg ? null : curr));
+    }, 4000);
+  }, []);
 
   const orchestratorRef = useRef<ExtensionOrchestrator | null>(null);
   if (!orchestratorRef.current) {
@@ -81,15 +94,12 @@ export default function App() {
           prev.map((p) => (p.id === updated.id ? updated : p))
         );
       },
+      onAutoComplete: () => {
+        setTab('export');
+        showToast('Đã tự động tạo ảnh, tạo video và ghép hoàn chỉnh!');
+      },
     });
   }
-
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => {
-      setToast((curr) => (curr === msg ? null : curr));
-    }, 4000);
-  }, []);
 
   const loadProjectDetail = useCallback(async (projectId: string) => {
     await resetStuckStatuses(projectId);
@@ -101,7 +111,12 @@ export default function App() {
 
   useEffect(() => {
     void (async () => {
-      let list = await listProjects();
+      const [loadedSettings, initialProjects] = await Promise.all([
+        loadSettings(),
+        listProjects(),
+      ]);
+      setSettings(loadedSettings);
+      let list = initialProjects;
       if (list.length === 0) {
         const first = await createProject({
           name: 'Video Google Flow #1',
@@ -191,6 +206,66 @@ export default function App() {
     showToast(`Đã tạo ${drafts.length} scene.`);
   };
 
+  const handleSaveQuickGeminiKey = async (apiKey: string) => {
+    const saved = await saveSettings({ geminiApiKey: apiKey.trim() });
+    setSettings(saved);
+    showToast('Đã lưu Gemini API Key.');
+  };
+
+  const handleGenerateWithGemini = async (payload: {
+    topic: string;
+    sceneCount: number;
+    defaultMode: SceneMode;
+    defaultTransition: TransitionType;
+    replaceExisting: boolean;
+  }) => {
+    if (!activeProject) return;
+    const latestSettings = await loadSettings();
+    setSettings(latestSettings);
+    if (!latestSettings.geminiApiKey.trim()) {
+      showToast('Vui lòng nhập Gemini API Key trước khi đề xuất cảnh.');
+      setTab('settings');
+      return;
+    }
+
+    try {
+      const res = await generateStoryboardWithGemini({
+        apiKey: latestSettings.geminiApiKey,
+        model: latestSettings.geminiModel,
+        topic: payload.topic,
+        sceneCount: payload.sceneCount,
+        aspectRatio: activeProject.aspectRatio,
+        defaultMode: payload.defaultMode,
+        defaultTransition: payload.defaultTransition,
+      });
+
+      const isDefaultName =
+        activeProject.name === 'Video Google Flow #1' ||
+        activeProject.name.startsWith('Dự án Flow');
+      await handleUpdateProject({
+        stylePrompt: res.stylePrompt,
+        ...(isDefaultName && res.projectTitle ? { name: res.projectTitle } : {}),
+      });
+
+      if (payload.replaceExisting) {
+        for (const old of scenes) {
+          await deleteScene(old.id);
+        }
+      }
+      for (const sc of res.scenes) {
+        await createScene(activeProject.id, sc);
+      }
+
+      setScenes(await listScenes(activeProject.id));
+      setTab('storyboard');
+      showToast(
+        `Đã tạo ${res.scenes.length} cảnh bằng Gemini AI! Bấm "Tự Động Chạy Trọn Bộ" để chạy trên Flow.`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   return (
     <div className="h-screen flex flex-col bg-[#0B0D12] text-slate-100 overflow-hidden">
       <HeaderBar
@@ -242,6 +317,10 @@ export default function App() {
           <ScriptTab
             project={activeProject}
             isBusy={isBusy}
+            hasGeminiKey={Boolean(settings.geminiApiKey.trim())}
+            onOpenSettings={() => setTab('settings')}
+            onSaveQuickGeminiKey={handleSaveQuickGeminiKey}
+            onGenerateWithGemini={handleGenerateWithGemini}
             onUpdateProject={handleUpdateProject}
             onUploadReferences={async (files) => {
               const ids = [...activeProject.referenceMediaIds];
@@ -345,7 +424,10 @@ export default function App() {
         ) : tab === 'export' ? (
           <ExportTab project={activeProject} scenes={scenes} logs={logs} />
         ) : (
-          <SettingsTab onToast={showToast} />
+          <SettingsTab
+            onToast={showToast}
+            onSettingsSaved={(saved) => setSettings(saved)}
+          />
         )}
       </main>
 
@@ -353,6 +435,14 @@ export default function App() {
         <PipelineFooter
           scenes={scenes}
           runStatus={runStatus}
+          onRunFullAuto={() => {
+            setTab('storyboard');
+            void orchestratorRef.current!
+              .runFullAuto(activeProject.id)
+              .catch((e) => {
+                showToast(e instanceof Error ? e.message : String(e));
+              });
+          }}
           onRunImages={() => {
             setTab('storyboard');
             void orchestratorRef.current!.runImages(activeProject.id).catch((e) => {

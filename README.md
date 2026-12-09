@@ -4,8 +4,9 @@ Tiện ích mở rộng **Google Chrome Extension (Manifest V3 — Side Panel)**
 
 ## Tính năng chính
 - **Chạy ngay trong Chrome Side Panel** song song với tab `flow.google.com` đang đăng nhập sẵn tài khoản Google của bạn.
-- **Tách kịch bản hàng loạt:** dán kịch bản (`Cảnh 1:...`, `Thoại:...`), JSON hoặc CSV để chia thành danh sách nhiều scene 8–10s.
-- **Quy trình Review Gate 3 bước:**
+- **Đề xuất cảnh tự động bằng Gemini AI:** nhập **Gemini API Key** (trong tab **Cài đặt** hoặc ngay ở tab **Kịch bản**) và gõ chủ đề/ý tưởng, hệ thống sẽ tự viết *Style Bible* và chia danh sách cảnh (prompt ảnh + prompt video + lời thoại).
+- **Chạy Tự Động Trọn Bộ 1 nút bấm (`Tự Động Chạy Trọn Bộ`):** tự động thực hiện liên tiếp **Tạo Ảnh trên Flow → Tạo Video từng Scene (hỗ trợ nối frame cuối) → Ghép Video hoàn chỉnh** và xuất file để tải về.
+- **Tách kịch bản thủ công & Review Gate 3 bước:**
   1. **Tạo hàng loạt Ảnh:** tạo keyframe trước cho toàn bộ scene, xem và chỉnh/upload lại từng ảnh nếu chưa ưng.
   2. **Tạo hàng loạt Video:** hỗ trợ chế độ **Nối frame cuối cảnh trước (`chain_last_frame`)** — tự động cắt frame cuối của clip trước đẩy sang làm ảnh đầu cho clip sau để tạo video dài liền mạch vượt giới hạn 10s.
   3. **Ghép Video hoàn chỉnh:** ghép toàn bộ clip + chuyển cảnh (`cut`, `fade`, `dissolve`) + nhạc nền BGM + phụ đề trực tiếp trên trình duyệt và tải xuống máy.

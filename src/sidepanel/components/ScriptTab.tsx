@@ -1,11 +1,30 @@
-import { useState } from 'react';
-import { FileText, ImagePlus, Music, Sparkles, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  FileText,
+  ImagePlus,
+  KeyRound,
+  Loader2,
+  Music,
+  Sparkles,
+  Trash2,
+  Wand2,
+} from 'lucide-react';
 import type { Project, ProviderType, SceneMode, TransitionType } from '../../shared/types';
 import { useMediaUrl } from '../useMediaUrl';
 
 interface ScriptTabProps {
   project: Project;
   isBusy: boolean;
+  hasGeminiKey: boolean;
+  onOpenSettings: () => void;
+  onSaveQuickGeminiKey: (key: string) => Promise<void>;
+  onGenerateWithGemini: (payload: {
+    topic: string;
+    sceneCount: number;
+    defaultMode: SceneMode;
+    defaultTransition: TransitionType;
+    replaceExisting: boolean;
+  }) => Promise<void>;
   onUpdateProject: (patch: Partial<Project>) => Promise<void>;
   onUploadReferences: (files: FileList) => Promise<void>;
   onRemoveReference: (mediaId: string) => Promise<void>;
@@ -51,6 +70,10 @@ function RefThumb({
 export function ScriptTab({
   project,
   isBusy,
+  hasGeminiKey,
+  onOpenSettings,
+  onSaveQuickGeminiKey,
+  onGenerateWithGemini,
   onUpdateProject,
   onUploadReferences,
   onRemoveReference,
@@ -58,11 +81,53 @@ export function ScriptTab({
   onRemoveBgm,
   onImportScript,
 }: ScriptTabProps) {
+  const [topic, setTopic] = useState('');
+  const [sceneCount, setSceneCount] = useState(4);
+  const [aiMode, setAiMode] = useState<SceneMode>('image_to_video');
+  const [aiTransition, setAiTransition] = useState<TransitionType>('fade');
+  const [aiReplace, setAiReplace] = useState(true);
+  const [quickKey, setQuickKey] = useState('');
+  const [savingQuickKey, setSavingQuickKey] = useState(false);
+  const [generatingAi, setGeneratingAi] = useState(false);
+
+  const [styleDraft, setStyleDraft] = useState(project.stylePrompt);
+  useEffect(() => {
+    setStyleDraft(project.stylePrompt);
+  }, [project.id, project.stylePrompt]);
+
   const [scriptText, setScriptText] = useState(SAMPLE_SCRIPT);
   const [defaultMode, setDefaultMode] = useState<SceneMode>('chain_last_frame');
   const [defaultTransition, setDefaultTransition] = useState<TransitionType>('fade');
   const [replaceExisting, setReplaceExisting] = useState(false);
   const [importing, setImporting] = useState(false);
+
+  const handleQuickKeySave = async () => {
+    const trimmed = quickKey.trim();
+    if (!trimmed) return;
+    setSavingQuickKey(true);
+    try {
+      await onSaveQuickGeminiKey(trimmed);
+      setQuickKey('');
+    } finally {
+      setSavingQuickKey(false);
+    }
+  };
+
+  const handleGeminiGenerate = async () => {
+    if (!topic.trim()) return;
+    setGeneratingAi(true);
+    try {
+      await onGenerateWithGemini({
+        topic,
+        sceneCount,
+        defaultMode: aiMode,
+        defaultTransition: aiTransition,
+        replaceExisting: aiReplace,
+      });
+    } finally {
+      setGeneratingAi(false);
+    }
+  };
 
   const handleImport = async () => {
     if (!scriptText.trim()) return;
@@ -111,6 +176,136 @@ export function ScriptTab({
             Mock Simulator
           </button>
         </div>
+      </section>
+
+      {/* Gemini AI Storyboard Generator */}
+      <section className="rounded-xl border border-indigo-500/35 bg-gradient-to-b from-indigo-950/35 to-[#121726] p-3 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <Wand2 className="w-3.5 h-3.5 text-indigo-400" />
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-200">
+              Đề xuất cảnh tự động bằng Gemini AI
+            </span>
+          </div>
+          {hasGeminiKey ? (
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+              Đã có Key
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="text-[10px] text-amber-300 hover:text-amber-200 underline cursor-pointer"
+            >
+              Mở Cài đặt
+            </button>
+          )}
+        </div>
+
+        {!hasGeminiKey && (
+          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 space-y-1.5">
+            <div className="flex items-center gap-1 text-[11px] text-amber-200">
+              <KeyRound className="w-3 h-3 shrink-0" />
+              <span>Nhập nhanh Gemini API Key để tự động lên kịch bản:</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="password"
+                value={quickKey}
+                onChange={(e) => setQuickKey(e.target.value)}
+                placeholder="Dán Gemini API Key (AIza...)"
+                className="flex-1 bg-[#0B0E17] border border-amber-500/30 rounded px-2 py-1 text-[11px] font-mono text-slate-100 focus:outline-none focus:border-indigo-400"
+              />
+              <button
+                type="button"
+                onClick={() => void handleQuickKeySave()}
+                disabled={savingQuickKey || !quickKey.trim()}
+                className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-[11px] font-medium cursor-pointer"
+              >
+                {savingQuickKey ? '...' : 'Lưu'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div>
+          <label className="block text-[11px] text-slate-300 mb-1">
+            Chủ đề / Ý tưởng video
+          </label>
+          <textarea
+            rows={2}
+            value={topic}
+            onChange={(e) => setTopic(e.target.value)}
+            placeholder="Nhập chủ đề... VD: Khám phá Sài Gòn về đêm phong cách cyberpunk"
+            className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
+          />
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5">
+          <div>
+            <label className="block text-[10px] text-slate-400 mb-0.5">Số cảnh</label>
+            <select
+              value={sceneCount}
+              onChange={(e) => setSceneCount(Number(e.target.value))}
+              className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-1.5 py-1 text-[11px] text-slate-200"
+            >
+              {[3, 4, 5, 6, 8, 10, 12].map((n) => (
+                <option key={n} value={n}>
+                  {n} cảnh
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] text-slate-400 mb-0.5">Kiểu tạo</label>
+            <select
+              value={aiMode}
+              onChange={(e) => setAiMode(e.target.value as SceneMode)}
+              className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-1.5 py-1 text-[11px] text-slate-200"
+            >
+              <option value="image_to_video">Ảnh → Video</option>
+              <option value="chain_last_frame">Nối frame cuối</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] text-slate-400 mb-0.5">Chuyển cảnh</label>
+            <select
+              value={aiTransition}
+              onChange={(e) => setAiTransition(e.target.value as TransitionType)}
+              className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-1.5 py-1 text-[11px] text-slate-200"
+            >
+              <option value="fade">Fade</option>
+              <option value="dissolve">Dissolve</option>
+              <option value="cut">Cut</option>
+            </select>
+          </div>
+        </div>
+
+        <label className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={aiReplace}
+            onChange={(e) => setAiReplace(e.target.checked)}
+            className="accent-indigo-500"
+          />
+          <span>Thay thế các scene hiện có</span>
+        </label>
+
+        <button
+          type="button"
+          onClick={() => void handleGeminiGenerate()}
+          disabled={isBusy || generatingAi || !topic.trim()}
+          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:opacity-50 text-white text-xs font-medium cursor-pointer shadow-sm"
+        >
+          {generatingAi ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Wand2 className="w-3.5 h-3.5" />
+          )}
+          <span>
+            {generatingAi ? 'Gemini đang lên kịch bản...' : 'Đề xuất cảnh bằng Gemini'}
+          </span>
+        </button>
       </section>
 
       {/* Project config */}
@@ -166,12 +361,12 @@ export function ScriptTab({
           </label>
           <textarea
             rows={2}
-            defaultValue={project.stylePrompt}
-            key={project.id + '_style'}
+            value={styleDraft}
             placeholder="VD: Cinematic 35mm film, warm lighting, consistent character..."
-            onBlur={(e) => {
-              if (e.target.value !== project.stylePrompt) {
-                void onUpdateProject({ stylePrompt: e.target.value });
+            onChange={(e) => setStyleDraft(e.target.value)}
+            onBlur={() => {
+              if (styleDraft !== project.stylePrompt) {
+                void onUpdateProject({ stylePrompt: styleDraft });
               }
             }}
             className="w-full bg-[#161B28] border border-[#262E43] rounded-lg px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"

@@ -7,12 +7,14 @@ import {
   Square,
   Video,
   X,
+  Zap,
 } from 'lucide-react';
 import type { RunStatusSnapshot, Scene } from '../../shared/types';
 
 interface PipelineFooterProps {
   scenes: Scene[];
   runStatus: RunStatusSnapshot;
+  onRunFullAuto: () => void;
   onRunImages: () => void;
   onRunVideos: () => void;
   onAssemble: () => void;
@@ -24,6 +26,7 @@ interface PipelineFooterProps {
 export function PipelineFooter({
   scenes,
   runStatus,
+  onRunFullAuto,
   onRunImages,
   onRunVideos,
   onAssemble,
@@ -79,33 +82,44 @@ export function PipelineFooter({
         </div>
       )}
 
-      <div className="p-2.5 grid grid-cols-3 gap-1.5">
+      <div className="p-2.5 space-y-1.5">
         <button
-          onClick={onRunImages}
+          onClick={onRunFullAuto}
           disabled={isRunning || isPaused || scenes.length === 0}
-          className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg bg-[#1B2235] hover:bg-[#252E47] border border-[#2F3A59] disabled:opacity-40 text-slate-100 text-[11px] font-medium cursor-pointer"
+          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-gradient-to-r from-indigo-600 via-violet-600 to-emerald-600 hover:from-indigo-500 hover:via-violet-500 hover:to-emerald-500 disabled:opacity-40 text-white text-xs font-semibold cursor-pointer shadow-md"
         >
-          <ImageIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          <span className="truncate">1. Tạo Ảnh</span>
+          <Zap className="w-3.5 h-3.5 shrink-0" />
+          <span>Tự Động Chạy Trọn Bộ (Ảnh → Video → Ghép)</span>
         </button>
 
-        <button
-          onClick={onRunVideos}
-          disabled={isRunning || isPaused || scenes.length === 0}
-          className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[11px] font-medium cursor-pointer"
-        >
-          <Video className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">2. Tạo Video</span>
-        </button>
+        <div className="grid grid-cols-3 gap-1.5">
+          <button
+            onClick={onRunImages}
+            disabled={isRunning || isPaused || scenes.length === 0}
+            className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg bg-[#1B2235] hover:bg-[#252E47] border border-[#2F3A59] disabled:opacity-40 text-slate-100 text-[11px] font-medium cursor-pointer"
+          >
+            <ImageIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span className="truncate">1. Tạo Ảnh</span>
+          </button>
 
-        <button
-          onClick={onAssemble}
-          disabled={isRunning || isPaused || !allVideosReady}
-          className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[11px] font-medium cursor-pointer"
-        >
-          <Film className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">3. Ghép Video</span>
-        </button>
+          <button
+            onClick={onRunVideos}
+            disabled={isRunning || isPaused || scenes.length === 0}
+            className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[11px] font-medium cursor-pointer"
+          >
+            <Video className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">2. Tạo Video</span>
+          </button>
+
+          <button
+            onClick={onAssemble}
+            disabled={isRunning || isPaused || !allVideosReady}
+            className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[11px] font-medium cursor-pointer"
+          >
+            <Film className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">3. Ghép Video</span>
+          </button>
+        </div>
       </div>
 
       {isRunning && (

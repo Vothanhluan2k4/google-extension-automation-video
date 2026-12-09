@@ -157,14 +157,35 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     inputEl.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
+  function getMediaElementSrc(el: Element): string {
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'source') {
+      const parentVid = el.closest('video') as HTMLVideoElement | null;
+      return (
+        parentVid?.currentSrc ||
+        el.getAttribute('src') ||
+        parentVid?.getAttribute('src') ||
+        ''
+      );
+    }
+    if (tag === 'video') {
+      const vid = el as HTMLVideoElement;
+      return (
+        vid.currentSrc ||
+        vid.getAttribute('src') ||
+        vid.querySelector('source')?.getAttribute('src') ||
+        ''
+      );
+    }
+    const img = el as HTMLImageElement;
+    return img.currentSrc || img.getAttribute('src') || '';
+  }
+
   function snapshotMediaUrls(selectors: string[]): Set<string> {
     const out = new Set<string>();
     for (const sel of selectors) {
       for (const el of querySelectorWithHasText(sel)) {
-        const src =
-          (el as HTMLImageElement | HTMLVideoElement).currentSrc ||
-          el.getAttribute('src') ||
-          '';
+        const src = getMediaElementSrc(el);
         if (src) out.add(src);
       }
     }
@@ -180,12 +201,18 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     for (const sel of selectors) {
       for (const el of querySelectorWithHasText(sel)) {
         const tag = el.tagName.toLowerCase();
-        if (kind === 'video' && tag !== 'video') continue;
-        if (kind === 'image' && tag !== 'img') continue;
-        const src =
-          (el as HTMLImageElement | HTMLVideoElement).currentSrc ||
-          el.getAttribute('src') ||
-          '';
+        if (kind === 'video') {
+          if (tag !== 'video' && tag !== 'source') continue;
+        } else {
+          if (tag !== 'img') continue;
+          const img = el as HTMLImageElement;
+          const srcCheck = img.currentSrc || img.getAttribute('src') || '';
+          if (srcCheck.startsWith('data:image/svg')) continue;
+          if (!img.complete || img.naturalWidth < 200 || img.naturalHeight < 200) {
+            continue;
+          }
+        }
+        const src = getMediaElementSrc(el);
         if (src && !prevUrls.has(src)) {
           found.push(src);
         }
@@ -195,7 +222,10 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
   }
 
   async function fetchSrcAsDataUrl(src: string): Promise<{ dataUrl: string; mimeType: string }> {
-    const res = await fetch(src);
+    const res = await fetch(
+      src,
+      src.startsWith('http') ? { credentials: 'include' } : undefined
+    );
     if (!res.ok) throw new Error(`HTTP ${res.status} khi tải kết quả từ Flow`);
     const blob = await res.blob();
     const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -208,6 +238,162 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       dataUrl,
       mimeType: blob.type || 'application/octet-stream',
     };
+  }
+
+  function findComposerContainer(promptBox: HTMLElement): HTMLElement {
+    let curr: HTMLElement | null = promptBox;
+    let best: HTMLElement = promptBox.parentElement || document.body;
+    for (let depth = 0; depth < 4 && curr?.parentElement; depth++) {
+      curr = curr.parentElement;
+      const rect = curr.getBoundingClientRect();
+      if (rect.height > 0 && rect.height <= 320 && rect.width <= 900) {
+        best = curr;
+      }
+    }
+    return best;
+  }
+
+  async function findSubmitButton(
+    promptBox: HTMLElement,
+    selectors: string[]
+  ): Promise<HTMLElement | null> {
+    const matched = await findFirstVisible(selectors, 1200);
+    if (matched) return matched;
+
+    const container = findComposerContainer(promptBox);
+    const buttons = Array.from(container.querySelectorAll('button')).filter((btn) => {
+      if (!isElementVisible(btn)) return false;
+      const text = (btn.innerText || btn.textContent || '').trim();
+      const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+      if (text === '+' || /attach|upload|add|thêm|đính kèm|tải lên/i.test(label)) {
+        return false;
+      }
+      return true;
+    });
+    if (buttons.length === 0) return null;
+    buttons.sort(
+      (a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left
+    );
+    return buttons[buttons.length - 1] as HTMLElement;
+  }
+
+  async function tryFindOrOpenFileInput(
+    promptBox: HTMLElement | null,
+    selectors: SelectorConfig
+  ): Promise<HTMLInputElement | null> {
+    const existing = findFirstAttached(selectors.fileUploadInput) as HTMLInputElement | null;
+    if (existing) return existing;
+
+    let attachBtn: HTMLElement | null = null;
+    if (promptBox) {
+      const container = findComposerContainer(promptBox);
+      const buttons = Array.from(container.querySelectorAll('button')).filter((btn) =>
+        isElementVisible(btn)
+      );
+      attachBtn =
+        (buttons.find((btn) => {
+          const text = (btn.innerText || btn.textContent || '').trim();
+          const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+          return (
+            text === '+' ||
+            /attach|upload|add|thêm|đính kèm|tải lên/i.test(label)
+          );
+        }) as HTMLElement | undefined) ?? null;
+
+      if (!attachBtn && buttons.length >= 2) {
+        buttons.sort(
+          (a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left
+        );
+        attachBtn = buttons[0] as HTMLElement;
+      }
+    }
+
+    if (!attachBtn && selectors.attachButton?.length) {
+      attachBtn = await findFirstVisible(selectors.attachButton, 1000);
+    }
+
+    if (attachBtn) {
+      attachBtn.click();
+      await sleep(600);
+      return findFirstAttached(selectors.fileUploadInput) as HTMLInputElement | null;
+    }
+
+    return null;
+  }
+
+  async function ensurePromptBox(
+    selectors: SelectorConfig,
+    postEvent: (ev: PortEvent) => void
+  ): Promise<HTMLElement | null> {
+    let promptBox = await findFirstVisible(selectors.promptTextarea, 2500);
+    if (promptBox) return promptBox;
+
+    const newProjBtn = await findFirstVisible(selectors.newProjectButton, 1200);
+    if (newProjBtn) {
+      postEvent({
+        type: 'LOG',
+        level: 'info',
+        message: '[Flow Tab] Đang bấm "Dự án mới" để mở workspace...',
+      });
+      newProjBtn.click();
+      await sleep(2200);
+      promptBox = await findFirstVisible(selectors.promptTextarea, 5000);
+    }
+    return promptBox;
+  }
+
+  async function submitPrompt(
+    promptBox: HTMLElement,
+    selectors: SelectorConfig,
+    postEvent: (ev: PortEvent) => void,
+    kind: 'image' | 'video'
+  ): Promise<void> {
+    const genBtn = await findSubmitButton(promptBox, selectors.generateButton);
+    if (genBtn) {
+      const waitEnableUntil = Date.now() + 1500;
+      while (genBtn.hasAttribute('disabled') && Date.now() < waitEnableUntil) {
+        await sleep(150);
+      }
+      if (!genBtn.hasAttribute('disabled')) {
+        genBtn.click();
+        postEvent({
+          type: 'LOG',
+          level: 'info',
+          message:
+            kind === 'image'
+              ? '[Flow Tab] Đã gửi lệnh tạo ảnh lên Flow...'
+              : '[Flow Tab] Đã gửi lệnh tạo video, đang đợi Flow render...',
+        });
+        return;
+      }
+    }
+
+    promptBox.focus();
+    promptBox.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        code: 'Enter',
+        keyCode: 13,
+        which: 13,
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+    promptBox.dispatchEvent(
+      new KeyboardEvent('keyup', {
+        key: 'Enter',
+        code: 'Enter',
+        keyCode: 13,
+        which: 13,
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+    postEvent({
+      type: 'LOG',
+      level: 'info',
+      message: '[Flow Tab] Đã gửi lệnh bằng phím Enter...',
+    });
   }
 
   async function waitForResult(
@@ -274,13 +460,14 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     const { selectors } = req;
     postEvent({ type: 'LOG', level: 'info', message: '[Flow Tab] Chuyển sang chế độ tạo ảnh...' });
 
-    const imgTab = await findFirstVisible(selectors.imageModeTab, 2000);
+    const imgTab = await findFirstVisible(selectors.imageModeTab, 1800);
+    const switchedTab = Boolean(imgTab);
     if (imgTab) {
       imgTab.click();
       await sleep(450);
     }
 
-    const ratioBtn = await findFirstVisible(selectors.aspectRatioButton, 1200);
+    const ratioBtn = await findFirstVisible(selectors.aspectRatioButton, 1000);
     if (ratioBtn) {
       ratioBtn.click();
       await sleep(300);
@@ -293,15 +480,7 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       if (ratioOpt) ratioOpt.click();
     }
 
-    if (req.referenceDataUrls.length > 0) {
-      const fileInput = findFirstAttached(selectors.fileUploadInput) as HTMLInputElement | null;
-      if (fileInput) {
-        await uploadDataUrlsToInput(fileInput, req.referenceDataUrls.slice(0, 3));
-        await sleep(700);
-      }
-    }
-
-    const promptBox = await findFirstVisible(selectors.promptTextarea, 4000);
+    const promptBox = await ensurePromptBox(selectors, postEvent);
     if (!promptBox) {
       postEvent({
         type: 'PAUSE_FOR_USER',
@@ -312,22 +491,23 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       return;
     }
 
-    setPromptValue(promptBox, req.prompt);
-    await sleep(300);
-
-    const prevUrls = snapshotMediaUrls(selectors.latestResultMedia);
-    const genBtn = await findFirstVisible(selectors.generateButton, 3000);
-    if (!genBtn) {
-      postEvent({
-        type: 'PAUSE_FOR_USER',
-        requestId: req.requestId,
-        reason: 'Không tìm thấy nút Tạo (Generate) trên flow.google.com.',
-      });
-      return;
+    if (req.referenceDataUrls.length > 0) {
+      const fileInput = await tryFindOrOpenFileInput(promptBox, selectors);
+      if (fileInput) {
+        await uploadDataUrlsToInput(fileInput, req.referenceDataUrls.slice(0, 3));
+        await sleep(700);
+      }
     }
 
-    genBtn.click();
-    postEvent({ type: 'LOG', level: 'info', message: '[Flow Tab] Đã gửi lệnh tạo ảnh lên Flow...' });
+    const finalPrompt = switchedTab
+      ? req.prompt
+      : `Create a high-resolution ${req.aspectRatio} cinematic image: ${req.prompt}`;
+
+    setPromptValue(promptBox, finalPrompt);
+    await sleep(350);
+
+    const prevUrls = snapshotMediaUrls(selectors.latestResultMedia);
+    await submitPrompt(promptBox, selectors, postEvent, 'image');
 
     try {
       const newSrc = await waitForResult(
@@ -368,45 +548,27 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       message: `[Flow Tab] Chuyển sang chế độ tạo video (${req.mode})...`,
     });
 
-    const videoTab = await findFirstVisible(selectors.videoModeTab, 2000);
+    const videoTab = await findFirstVisible(selectors.videoModeTab, 1800);
     if (videoTab) {
       videoTab.click();
       await sleep(450);
     }
 
+    let framesTab: HTMLElement | null = null;
     if (
       req.mode === 'image_to_video' ||
       req.mode === 'chain_last_frame' ||
       req.mode === 'first_last_frame'
     ) {
-      const framesTab = await findFirstVisible(selectors.framesToVideoTab, 1800);
+      framesTab = await findFirstVisible(selectors.framesToVideoTab, 1500);
       if (framesTab) {
         framesTab.click();
         await sleep(450);
       }
     }
 
-    const framesToUpload: Array<{ dataUrl: string; filename: string }> = [];
-    if (req.startFrameDataUrl) framesToUpload.push(req.startFrameDataUrl);
-    if (req.mode === 'first_last_frame' && req.endFrameDataUrl) {
-      framesToUpload.push(req.endFrameDataUrl);
-    }
-
-    if (framesToUpload.length > 0) {
-      const fileInput = findFirstAttached(selectors.fileUploadInput) as HTMLInputElement | null;
-      if (fileInput) {
-        await uploadDataUrlsToInput(fileInput, framesToUpload);
-        await sleep(900);
-      } else {
-        postEvent({
-          type: 'LOG',
-          level: 'warn',
-          message: '[Flow Tab] Không thấy ô upload ảnh frame, tiếp tục với prompt.',
-        });
-      }
-    }
-
-    const promptBox = await findFirstVisible(selectors.promptTextarea, 4000);
+    const switchedTab = Boolean(videoTab || framesTab);
+    const promptBox = await ensurePromptBox(selectors, postEvent);
     if (!promptBox) {
       postEvent({
         type: 'PAUSE_FOR_USER',
@@ -417,26 +579,39 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       return;
     }
 
-    setPromptValue(promptBox, req.prompt);
-    await sleep(300);
-
-    const prevUrls = snapshotMediaUrls(selectors.latestResultMedia);
-    const genBtn = await findFirstVisible(selectors.generateButton, 3000);
-    if (!genBtn) {
-      postEvent({
-        type: 'PAUSE_FOR_USER',
-        requestId: req.requestId,
-        reason: 'Không tìm thấy nút Tạo Video (Generate) trên flow.google.com.',
-      });
-      return;
+    const framesToUpload: Array<{ dataUrl: string; filename: string }> = [];
+    if (req.startFrameDataUrl) framesToUpload.push(req.startFrameDataUrl);
+    if (req.mode === 'first_last_frame' && req.endFrameDataUrl) {
+      framesToUpload.push(req.endFrameDataUrl);
     }
 
-    genBtn.click();
-    postEvent({
-      type: 'LOG',
-      level: 'info',
-      message: '[Flow Tab] Đã gửi lệnh tạo video, đang đợi Flow render...',
-    });
+    let uploadedFrames = false;
+    if (framesToUpload.length > 0) {
+      const fileInput = await tryFindOrOpenFileInput(promptBox, selectors);
+      if (fileInput) {
+        await uploadDataUrlsToInput(fileInput, framesToUpload);
+        uploadedFrames = true;
+        await sleep(900);
+      } else {
+        postEvent({
+          type: 'LOG',
+          level: 'warn',
+          message: '[Flow Tab] Không thấy ô upload ảnh frame, tiếp tục với prompt.',
+        });
+      }
+    }
+
+    const finalPrompt = switchedTab
+      ? req.prompt
+      : uploadedFrames
+      ? `Create an 8-second ${req.aspectRatio} cinematic video animating the attached frame: ${req.prompt}`
+      : `Create an 8-second ${req.aspectRatio} cinematic video: ${req.prompt}`;
+
+    setPromptValue(promptBox, finalPrompt);
+    await sleep(350);
+
+    const prevUrls = snapshotMediaUrls(selectors.latestResultMedia);
+    await submitPrompt(promptBox, selectors, postEvent, 'video');
 
     try {
       const newSrc = await waitForResult(

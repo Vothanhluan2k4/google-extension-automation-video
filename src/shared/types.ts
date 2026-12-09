@@ -69,6 +69,8 @@ export interface AppSettings {
   imageTimeoutMs: number;
   videoTimeoutMs: number;
   maxRetries: number;
+  geminiApiKey: string;
+  geminiModel: string;
 }
 
 export interface SelectorConfig {
@@ -79,6 +81,7 @@ export interface SelectorConfig {
   framesToVideoTab: string[];
   ingredientsTab: string[];
   promptTextarea: string[];
+  attachButton?: string[];
   fileUploadInput: string[];
   aspectRatioButton: string[];
   aspect16x9Option: string[];
@@ -101,7 +104,7 @@ export interface RunStatusSnapshot {
   phase: RunPhase;
   activeProjectId: string | null;
   activeSceneId: string | null;
-  resumePhase: 'images' | 'videos' | null;
+  resumePhase: 'images' | 'videos' | 'full-auto' | null;
   pauseReason: string | null;
   progress: {
     completed: number;

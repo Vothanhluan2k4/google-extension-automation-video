@@ -141,6 +141,7 @@ export interface OrchestratorCallbacks {
   onLog: (entry: LogEntry) => void;
   onSceneChanged: (scene: Scene) => void;
   onProjectChanged: (project: Project) => void;
+  onAutoComplete?: (project: Project) => void;
 }
 
 export class ExtensionOrchestrator {
@@ -215,14 +216,91 @@ export class ExtensionOrchestrator {
     if (!projectId || !resumePhase) return;
 
     this.setStatus({ phase: 'IDLE', pauseReason: null });
-    if (resumePhase === 'images') {
+    if (resumePhase === 'full-auto') {
+      await this.runFullAuto(projectId);
+    } else if (resumePhase === 'images') {
       await this.runImages(projectId);
     } else {
       await this.runVideos(projectId);
     }
   }
 
-  async runImages(projectId: string, sceneIds?: string[]): Promise<void> {
+  async runFullAuto(
+    projectId: string
+  ): Promise<{ completed: boolean; project?: Project }> {
+    if (
+      this.status.phase === 'RUNNING_IMAGES' ||
+      this.status.phase === 'RUNNING_VIDEOS' ||
+      this.status.phase === 'ASSEMBLING'
+    ) {
+      throw new Error('Đang có tiến trình chạy, hãy đợi xong hoặc tạm dừng.');
+    }
+
+    const project = await getProject(projectId);
+    if (!project) throw new Error('Không tìm thấy dự án.');
+    const initialScenes = await listScenes(projectId);
+    if (initialScenes.length === 0) {
+      throw new Error('Chưa có cảnh (scene) nào để chạy.');
+    }
+
+    this.log(
+      'info',
+      'Bắt đầu chạy tự động trọn bộ: Tạo Ảnh → Tạo Video → Ghép Video...'
+    );
+
+    const imgOutcome = await this.runImages(projectId, undefined, {
+      fullAuto: true,
+    });
+    if (imgOutcome !== 'done') {
+      return { completed: false };
+    }
+
+    const afterImages = await listScenes(projectId);
+    const neededImages = afterImages.filter(
+      (s, idx) => s.mode !== 'text_to_video' && !(s.mode === 'chain_last_frame' && idx > 0)
+    );
+    const hasAnyReadyImage = neededImages.some((s) => Boolean(s.imageMediaId));
+    if (neededImages.length > 0 && !hasAnyReadyImage) {
+      const msg = 'Tất cả cảnh đều lỗi khi tạo ảnh, đã dừng quy trình tự động.';
+      this.log('error', msg);
+      throw new Error(msg);
+    }
+
+    const vidOutcome = await this.runVideos(projectId, undefined, {
+      fullAuto: true,
+    });
+    if (vidOutcome !== 'done') {
+      return { completed: false };
+    }
+
+    const afterVideos = await listScenes(projectId);
+    const readyVideosCount = afterVideos.filter((s) => Boolean(s.videoMediaId)).length;
+    if (readyVideosCount === 0) {
+      const msg = 'Không có clip video nào được tạo thành công để ghép.';
+      this.log('error', msg);
+      throw new Error(msg);
+    }
+    if (readyVideosCount < afterVideos.length) {
+      this.log(
+        'warn',
+        `Chỉ có ${readyVideosCount}/${afterVideos.length} cảnh có video; sẽ ghép các cảnh đã hoàn tất.`
+      );
+    }
+
+    const updated = await this.runAssemble(projectId);
+    this.log(
+      'success',
+      'Hoàn tất toàn bộ quy trình tự động! Video đã sẵn sàng tải xuống.'
+    );
+    this.callbacks.onAutoComplete?.(updated);
+    return { completed: true, project: updated };
+  }
+
+  async runImages(
+    projectId: string,
+    sceneIds?: string[],
+    opts?: { fullAuto?: boolean }
+  ): Promise<'done' | 'paused' | 'cancelled'> {
     if (
       this.status.phase === 'RUNNING_IMAGES' ||
       this.status.phase === 'RUNNING_VIDEOS' ||
@@ -236,6 +314,7 @@ export class ExtensionOrchestrator {
 
     this.pauseRequested = false;
     this.cancelRequested = false;
+    const resumeTarget = opts?.fullAuto ? 'full-auto' : 'images';
 
     const allScenes = await listScenes(projectId);
     const targetSet = sceneIds ? new Set(sceneIds) : null;
@@ -248,14 +327,14 @@ export class ExtensionOrchestrator {
 
     if (queue.length === 0) {
       this.log('info', 'Tất cả ảnh keyframe cần thiết đã sẵn sàng.');
-      return;
+      return 'done';
     }
 
     this.setStatus({
       phase: 'RUNNING_IMAGES',
       activeProjectId: projectId,
       activeSceneId: null,
-      resumePhase: 'images',
+      resumePhase: resumeTarget,
       pauseReason: null,
       progress: { completed: 0, total: queue.length, currentLabel: 'Bắt đầu tạo ảnh' },
     });
@@ -280,17 +359,17 @@ export class ExtensionOrchestrator {
     for (const scene of queue) {
       if (this.cancelRequested) {
         this.log('warn', 'Đã dừng tạo ảnh.');
-        this.setStatus({ phase: 'IDLE', activeProjectId: null, activeSceneId: null, progress: null });
-        return;
+        this.setStatus({ phase: 'IDLE', activeProjectId: null, activeSceneId: null, resumePhase: null, progress: null });
+        return 'cancelled';
       }
       if (this.pauseRequested) {
         this.setStatus({
           phase: 'PAUSED_FOR_USER',
           activeSceneId: scene.id,
-          resumePhase: 'images',
+          resumePhase: resumeTarget,
           pauseReason: 'Đã tạm dừng theo yêu cầu của bạn.',
         });
-        return;
+        return 'paused';
       }
 
       this.setStatus({
@@ -373,10 +452,10 @@ export class ExtensionOrchestrator {
           this.setStatus({
             phase: 'PAUSED_FOR_USER',
             activeSceneId: scene.id,
-            resumePhase: 'images',
+            resumePhase: resumeTarget,
             pauseReason: err.message,
           });
-          return;
+          return 'paused';
         }
         const msg = err instanceof Error ? err.message : String(err);
         const failed = (await updateScene(scene.id, {
@@ -396,10 +475,20 @@ export class ExtensionOrchestrator {
       resumePhase: null,
       progress: null,
     });
-    this.log('success', `Hoàn tất tạo ảnh (${completed}/${queue.length}). Hãy duyệt ảnh trước khi bấm Tạo Video!`);
+    this.log(
+      'success',
+      opts?.fullAuto
+        ? `Hoàn tất tạo ảnh (${completed}/${queue.length}). Chuyển sang bước tạo video...`
+        : `Hoàn tất tạo ảnh (${completed}/${queue.length}). Hãy duyệt ảnh trước khi bấm Tạo Video!`
+    );
+    return 'done';
   }
 
-  async runVideos(projectId: string, sceneIds?: string[]): Promise<void> {
+  async runVideos(
+    projectId: string,
+    sceneIds?: string[],
+    opts?: { fullAuto?: boolean }
+  ): Promise<'done' | 'paused' | 'cancelled'> {
     if (
       this.status.phase === 'RUNNING_IMAGES' ||
       this.status.phase === 'RUNNING_VIDEOS' ||
@@ -413,6 +502,7 @@ export class ExtensionOrchestrator {
 
     this.pauseRequested = false;
     this.cancelRequested = false;
+    const resumeTarget = opts?.fullAuto ? 'full-auto' : 'videos';
 
     const allScenes = await listScenes(projectId);
     const targetSet = sceneIds ? new Set(sceneIds) : null;
@@ -423,14 +513,14 @@ export class ExtensionOrchestrator {
 
     if (queue.length === 0) {
       this.log('info', 'Tất cả clip video đã sẵn sàng.');
-      return;
+      return 'done';
     }
 
     this.setStatus({
       phase: 'RUNNING_VIDEOS',
       activeProjectId: projectId,
       activeSceneId: null,
-      resumePhase: 'videos',
+      resumePhase: resumeTarget,
       pauseReason: null,
       progress: { completed: 0, total: queue.length, currentLabel: 'Bắt đầu tạo video' },
     });
@@ -455,17 +545,17 @@ export class ExtensionOrchestrator {
     for (const scene of queue) {
       if (this.cancelRequested) {
         this.log('warn', 'Đã dừng tạo video.');
-        this.setStatus({ phase: 'IDLE', activeProjectId: null, activeSceneId: null, progress: null });
-        return;
+        this.setStatus({ phase: 'IDLE', activeProjectId: null, activeSceneId: null, resumePhase: null, progress: null });
+        return 'cancelled';
       }
       if (this.pauseRequested) {
         this.setStatus({
           phase: 'PAUSED_FOR_USER',
           activeSceneId: scene.id,
-          resumePhase: 'videos',
+          resumePhase: resumeTarget,
           pauseReason: 'Đã tạm dừng theo yêu cầu của bạn.',
         });
-        return;
+        return 'paused';
       }
 
       const latestOrdered = await listScenes(projectId);
@@ -580,10 +670,10 @@ export class ExtensionOrchestrator {
           this.setStatus({
             phase: 'PAUSED_FOR_USER',
             activeSceneId: scene.id,
-            resumePhase: 'videos',
+            resumePhase: resumeTarget,
             pauseReason: err.message,
           });
-          return;
+          return 'paused';
         }
         const msg = err instanceof Error ? err.message : String(err);
         const failed = (await updateScene(scene.id, {
@@ -603,7 +693,13 @@ export class ExtensionOrchestrator {
       resumePhase: null,
       progress: null,
     });
-    this.log('success', `Hoàn tất tạo video (${completed}/${queue.length}). Bấm "Ghép Video" để xuất file hoàn chỉnh!`);
+    this.log(
+      'success',
+      opts?.fullAuto
+        ? `Hoàn tất tạo video (${completed}/${queue.length}). Đang tự động ghép thành video hoàn chỉnh...`
+        : `Hoàn tất tạo video (${completed}/${queue.length}). Bấm "Ghép Video" để xuất file hoàn chỉnh!`
+    );
+    return 'done';
   }
 
   async runAssemble(projectId: string): Promise<Project> {
