@@ -1,4 +1,4 @@
-import { ExternalLink, Film, FolderPlus, Trash2 } from 'lucide-react';
+import { ExternalLink, FolderPlus, Trash2 } from 'lucide-react';
 import type { FlowTabInfo, Project } from '../../shared/types';
 
 interface HeaderBarProps {
@@ -38,8 +38,35 @@ export function HeaderBar({
     <header className="border-b border-[#22283A] bg-[#10131C] px-3 py-2.5 space-y-2 shrink-0">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-7 h-7 rounded-lg bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400 shrink-0">
-            <Film className="w-3.5 h-3.5" />
+          <div className="w-7 h-7 rounded-lg overflow-hidden shadow-sm shrink-0">
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 256 256"
+              className="w-7 h-7 block"
+              aria-label="FlowStudio Logo"
+            >
+              <defs>
+                <linearGradient id="fs-hdr-bg" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#4F46E5" />
+                  <stop offset="100%" stopColor="#7C3AED" />
+                </linearGradient>
+                <linearGradient id="fs-hdr-play" x1="120" y1="108" x2="208" y2="200" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#38BDF8" />
+                  <stop offset="100%" stopColor="#34D399" />
+                </linearGradient>
+              </defs>
+              <rect x="0" y="0" width="256" height="256" rx="58" fill="url(#fs-hdr-bg)" />
+              <g transform="translate(128 128) scale(0.8) translate(-128 -128)">
+                <path
+                  fill="#FFFFFF"
+                  d="M 44 192 V 94 A 56 56 0 0 1 100 38 H 212 L 182 90 H 108 A 12 12 0 0 0 96 102 V 192 A 26 26 0 0 1 44 192 Z"
+                />
+                <path
+                  fill="url(#fs-hdr-play)"
+                  d="M 122 117 A 8 8 0 0 1 134 110.1 L 200 148.2 A 8 8 0 0 1 200 162 L 134 200.1 A 8 8 0 0 1 122 193.2 Z"
+                />
+              </g>
+            </svg>
           </div>
           <div className="leading-tight">
             <div className="text-xs font-semibold text-white">FlowStudio Ext</div>

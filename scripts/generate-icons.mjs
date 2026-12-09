@@ -1,104 +1,111 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
+import { chromium } from 'playwright-core';
 
 const ICONS_DIR = path.resolve(process.cwd(), 'public', 'icons');
+const LOGO_SVG_PATH = path.join(ICONS_DIR, 'logo.svg');
+const SIZES = [16, 48, 128];
+
 fs.mkdirSync(ICONS_DIR, { recursive: true });
 
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c ^= buf[i];
-    for (let k = 0; k < 8; k++) {
-      c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
-    }
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function chunk(type, data) {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length, 0);
-  const typeBuf = Buffer.from(type, 'ascii');
-  const crcBuf = Buffer.alloc(4);
-  const combined = Buffer.concat([typeBuf, data]);
-  crcBuf.writeUInt32BE(crc32(combined), 0);
-  return Buffer.concat([len, combined, crcBuf]);
-}
-
-function encodePng(width, height, rgba) {
-  const raw = Buffer.alloc((width * 4 + 1) * height);
-  for (let y = 0; y < height; y++) {
-    const rowStart = y * (width * 4 + 1);
-    raw[rowStart] = 0; // filter none
-    rgba.copy(raw, rowStart + 1, y * width * 4, (y + 1) * width * 4);
-  }
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
-
-  const compressed = zlib.deflateSync(raw);
-  return Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    chunk('IHDR', ihdr),
-    chunk('IDAT', compressed),
-    chunk('IEND', Buffer.alloc(0)),
-  ]);
-}
-
-function drawIcon(size) {
-  const buf = Buffer.alloc(size * size * 4);
-  const radius = size * 0.22;
-
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const idx = (y * size + x) * 4;
-      // Rounded square mask
-      const dx = Math.max(0, Math.abs(x + 0.5 - size / 2) - (size / 2 - radius));
-      const dy = Math.max(0, Math.abs(y + 0.5 - size / 2) - (size / 2 - radius));
-      const dist = Math.hypot(dx, dy);
-
-      if (dist > radius) {
-        buf[idx + 3] = 0;
-        continue;
-      }
-
-      // Indigo -> violet studio gradient
-      const t = (x + y) / (2 * size);
-      let r = Math.round(79 + t * 50);
-      let g = Math.round(70 - t * 15);
-      let b = Math.round(229 - t * 15);
-
-      // White play triangle in center
-      const nx = x / size;
-      const ny = y / size;
-      const inTri =
-        nx >= 0.36 &&
-        nx <= 0.72 &&
-        Math.abs(ny - 0.5) <= ((0.72 - nx) / (0.72 - 0.36)) * 0.22;
-
-      if (inTri) {
-        r = 255;
-        g = 255;
-        b = 255;
-      }
-
-      buf[idx] = r;
-      buf[idx + 1] = g;
-      buf[idx + 2] = b;
-      buf[idx + 3] = 255;
+function findChrome() {
+  const pwCache = path.join(process.env.LOCALAPPDATA || '', 'ms-playwright');
+  if (fs.existsSync(pwCache)) {
+    const dirs = fs
+      .readdirSync(pwCache)
+      .filter((d) => d.startsWith('chromium-'))
+      .sort()
+      .reverse();
+    for (const d of dirs) {
+      const candidate = path.join(pwCache, d, 'chrome-win64', 'chrome.exe');
+      if (fs.existsSync(candidate)) return candidate;
     }
   }
 
-  return encodePng(size, size, buf);
+  const candidates = [
+    process.env.CHROME_EXECUTABLE_PATH,
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    path.join(
+      process.env.LOCALAPPDATA || '',
+      'Google',
+      'Chrome',
+      'Application',
+      'chrome.exe'
+    ),
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  ].filter(Boolean);
+
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
 }
 
-for (const size of [16, 48, 128]) {
-  fs.writeFileSync(path.join(ICONS_DIR, `icon${size}.png`), drawIcon(size));
+function buildSizedSvg(baseSvg, size) {
+  let svg = baseSvg
+    .replace(/width="256"/, `width="${size}"`)
+    .replace(/height="256"/, `height="${size}"`);
+  // Optical boost for tiny 16px Chrome toolbar icon so F + Play stays crisp
+  if (size <= 16) {
+    svg = svg.replace('scale(0.8)', 'scale(0.84)');
+  }
+  return svg;
 }
-console.log('Generated Chrome Extension icons (16, 48, 128) in public/icons/');
+
+async function main() {
+  if (!fs.existsSync(LOGO_SVG_PATH)) {
+    throw new Error(`Missing master logo SVG at ${LOGO_SVG_PATH}`);
+  }
+
+  const allExisting = SIZES.every((s) =>
+    fs.existsSync(path.join(ICONS_DIR, `icon${s}.png`))
+  );
+  const chromePath = findChrome();
+  if (!chromePath) {
+    if (allExisting) {
+      console.log('Chrome not found; keeping existing public/icons/icon{16,48,128}.png');
+      return;
+    }
+    throw new Error('Chrome/Chromium executable not found to render SVG icons');
+  }
+
+  const baseSvg = fs.readFileSync(LOGO_SVG_PATH, 'utf8');
+  const browser = await chromium.launch({
+    executablePath: chromePath,
+    headless: true,
+    args: ['--no-sandbox', '--disable-gpu-sandbox'],
+  });
+
+  try {
+    const page = await browser.newPage({
+      viewport: { width: 128, height: 128 },
+      deviceScaleFactor: 1,
+    });
+
+    for (const size of SIZES) {
+      const svgMarkup = buildSizedSvg(baseSvg, size);
+      await page.setViewportSize({ width: size, height: size });
+      await page.setContent(
+        `<!doctype html><html><body style="margin:0;padding:0;background:transparent;overflow:hidden;width:${size}px;height:${size}px;">${svgMarkup}</body></html>`,
+        { waitUntil: 'load' }
+      );
+      await page.screenshot({
+        path: path.join(ICONS_DIR, `icon${size}.png`),
+        omitBackground: true,
+        clip: { x: 0, y: 0, width: size, height: size },
+      });
+    }
+  } finally {
+    await browser.close();
+  }
+
+  console.log('Generated Kinetic F Chrome Extension icons (16, 48, 128) from public/icons/logo.svg');
+}
+
+main().catch((err) => {
+  console.error('Failed to generate icons:', err);
+  process.exit(1);
+});

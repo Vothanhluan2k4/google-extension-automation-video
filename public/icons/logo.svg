@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="flowstudio-logo-title">
+  <title id="flowstudio-logo-title">FlowStudio Logo — Kinetic F</title>
+  <defs>
+    <linearGradient id="fs-bg" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#7C3AED"/>
+    </linearGradient>
+    <linearGradient id="fs-play" x1="120" y1="108" x2="208" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="256" height="256" rx="58" fill="url(#fs-bg)"/>
+  <g transform="translate(128 128) scale(0.8) translate(-128 -128)">
+    <path fill="#FFFFFF" d="M 44 192 V 94 A 56 56 0 0 1 100 38 H 212 L 182 90 H 108 A 12 12 0 0 0 96 102 V 192 A 26 26 0 0 1 44 192 Z"/>
+    <path fill="url(#fs-play)" d="M 122 117 A 8 8 0 0 1 134 110.1 L 200 148.2 A 8 8 0 0 1 200 162 L 134 200.1 A 8 8 0 0 1 122 193.2 Z"/>
+  </g>
+</svg>
