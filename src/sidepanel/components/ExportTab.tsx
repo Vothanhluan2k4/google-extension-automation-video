@@ -26,7 +26,7 @@ async function triggerDownload(url: string, filename: string): Promise<void> {
 
 export function ExportTab({ project, scenes, logs }: ExportTabProps) {
   const finalVideoUrl = useMediaUrl(project.finalVideoMediaId);
-  const ext = project.finalVideoExt ?? 'webm';
+  const ext = project.finalVideoExt ?? 'mp4';
 
   const handleDownloadClip = async (scene: Scene, idx: number) => {
     const media = await getMediaBlob(scene.videoMediaId);

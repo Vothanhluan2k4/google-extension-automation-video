@@ -9,6 +9,10 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
+import {
+  VIETNAMESE_VOICE_OPTIONS,
+  type VietnameseVoiceStyle,
+} from '../../shared/gemini-planner';
 import type { Project, ProviderType, SceneMode, TransitionType } from '../../shared/types';
 import { useMediaUrl } from '../useMediaUrl';
 
@@ -24,6 +28,7 @@ interface ScriptTabProps {
     defaultMode: SceneMode;
     defaultTransition: TransitionType;
     replaceExisting: boolean;
+    voiceStyle: VietnameseVoiceStyle;
   }) => Promise<void>;
   onUpdateProject: (patch: Partial<Project>) => Promise<void>;
   onUploadReferences: (files: FileList) => Promise<void>;
@@ -85,6 +90,7 @@ export function ScriptTab({
   const [sceneCount, setSceneCount] = useState(4);
   const [aiMode, setAiMode] = useState<SceneMode>('image_to_video');
   const [aiTransition, setAiTransition] = useState<TransitionType>('fade');
+  const [aiVoiceStyle, setAiVoiceStyle] = useState<VietnameseVoiceStyle>('vn-female-warm');
   const [aiReplace, setAiReplace] = useState(true);
   const [quickKey, setQuickKey] = useState('');
   const [savingQuickKey, setSavingQuickKey] = useState(false);
@@ -123,6 +129,7 @@ export function ScriptTab({
         defaultMode: aiMode,
         defaultTransition: aiTransition,
         replaceExisting: aiReplace,
+        voiceStyle: aiVoiceStyle,
       });
     } finally {
       setGeneratingAi(false);
@@ -279,6 +286,23 @@ export function ScriptTab({
               <option value="cut">Cut</option>
             </select>
           </div>
+        </div>
+
+        <div>
+          <label className="block text-[10px] text-slate-400 mb-0.5">
+            Giọng đọc Tiếng Việt (chèn tự động vào Prompt Video)
+          </label>
+          <select
+            value={aiVoiceStyle}
+            onChange={(e) => setAiVoiceStyle(e.target.value as VietnameseVoiceStyle)}
+            className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-2 py-1.5 text-[11px] text-slate-200"
+          >
+            {VIETNAMESE_VOICE_OPTIONS.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.label}
+              </option>
+            ))}
+          </select>
         </div>
 
         <label className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none">

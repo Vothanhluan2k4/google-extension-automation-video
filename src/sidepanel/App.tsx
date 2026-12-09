@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { generateStoryboardWithGemini } from '../shared/gemini-planner';
+import {
+  generateStoryboardWithGemini,
+  type VietnameseVoiceStyle,
+} from '../shared/gemini-planner';
 import { splitScriptToScenes } from '../shared/script-splitter';
 import {
   DEFAULT_SETTINGS,
@@ -218,6 +221,7 @@ export default function App() {
     defaultMode: SceneMode;
     defaultTransition: TransitionType;
     replaceExisting: boolean;
+    voiceStyle: VietnameseVoiceStyle;
   }) => {
     if (!activeProject) return;
     const latestSettings = await loadSettings();
@@ -237,6 +241,7 @@ export default function App() {
         aspectRatio: activeProject.aspectRatio,
         defaultMode: payload.defaultMode,
         defaultTransition: payload.defaultTransition,
+        voiceStyle: payload.voiceStyle,
       });
 
       const isDefaultName =

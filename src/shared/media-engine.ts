@@ -1,5 +1,167 @@
+import {
+  ArrayBufferTarget as Mp4ArrayBufferTarget,
+  Muxer as Mp4Muxer,
+} from 'mp4-muxer';
 import { ArrayBufferTarget, Muxer } from 'webm-muxer';
 import type { AspectRatio, LogEntry, Project, Scene, StoredMedia } from './types';
+
+interface SelectedMp4VideoCodec {
+  muxerCodec: 'avc' | 'vp9' | 'av1';
+  encoderConfig: VideoEncoderConfig;
+  label: string;
+}
+
+interface SelectedMp4AudioCodec {
+  muxerCodec: 'aac' | 'opus';
+  encoderConfig: AudioEncoderConfig;
+  label: string;
+}
+
+async function selectMp4VideoCodec(
+  width: number,
+  height: number,
+  fps: number
+): Promise<SelectedMp4VideoCodec> {
+  const candidates: Array<{
+    muxerCodec: 'avc' | 'vp9' | 'av1';
+    label: string;
+    config: VideoEncoderConfig;
+  }> = [
+    {
+      muxerCodec: 'avc',
+      label: 'H.264 High',
+      config: {
+        codec: 'avc1.640028',
+        width,
+        height,
+        bitrate: 5_000_000,
+        framerate: fps,
+        avc: { format: 'avc' },
+      },
+    },
+    {
+      muxerCodec: 'avc',
+      label: 'H.264 Main',
+      config: {
+        codec: 'avc1.4d0028',
+        width,
+        height,
+        bitrate: 5_000_000,
+        framerate: fps,
+        avc: { format: 'avc' },
+      },
+    },
+    {
+      muxerCodec: 'avc',
+      label: 'H.264 Baseline',
+      config: {
+        codec: 'avc1.420028',
+        width,
+        height,
+        bitrate: 5_000_000,
+        framerate: fps,
+        avc: { format: 'avc' },
+      },
+    },
+    {
+      muxerCodec: 'avc',
+      label: 'H.264 Baseline 3.1',
+      config: {
+        codec: 'avc1.42E01F',
+        width,
+        height,
+        bitrate: 4_000_000,
+        framerate: fps,
+        avc: { format: 'avc' },
+      },
+    },
+    {
+      muxerCodec: 'vp9',
+      label: 'VP9',
+      config: {
+        codec: 'vp09.00.10.08',
+        width,
+        height,
+        bitrate: 4_000_000,
+        framerate: fps,
+      },
+    },
+    {
+      muxerCodec: 'av1',
+      label: 'AV1',
+      config: {
+        codec: 'av01.0.04M.08',
+        width,
+        height,
+        bitrate: 4_000_000,
+        framerate: fps,
+      },
+    },
+  ];
+
+  for (const item of candidates) {
+    try {
+      const support = await VideoEncoder.isConfigSupported(item.config);
+      if (support.supported) {
+        return {
+          muxerCodec: item.muxerCodec,
+          encoderConfig: support.config ?? item.config,
+          label: item.label,
+        };
+      }
+    } catch {
+      // Try next codec candidate
+    }
+  }
+
+  throw new Error('Trình duyệt không hỗ trợ WebCodecs MP4 VideoEncoder (H.264/VP9/AV1).');
+}
+
+async function selectMp4AudioCodec(sampleRate: number): Promise<SelectedMp4AudioCodec> {
+  const candidates: Array<{
+    muxerCodec: 'aac' | 'opus';
+    label: string;
+    config: AudioEncoderConfig;
+  }> = [
+    {
+      muxerCodec: 'aac',
+      label: 'AAC',
+      config: {
+        codec: 'mp4a.40.2',
+        sampleRate,
+        numberOfChannels: 2,
+        bitrate: 128_000,
+      },
+    },
+    {
+      muxerCodec: 'opus',
+      label: 'Opus',
+      config: {
+        codec: 'opus',
+        sampleRate,
+        numberOfChannels: 2,
+        bitrate: 128_000,
+      },
+    },
+  ];
+
+  for (const item of candidates) {
+    try {
+      const support = await AudioEncoder.isConfigSupported(item.config);
+      if (support.supported) {
+        return {
+          muxerCodec: item.muxerCodec,
+          encoderConfig: support.config ?? item.config,
+          label: item.label,
+        };
+      }
+    } catch {
+      // Try next audio codec
+    }
+  }
+
+  throw new Error('Trình duyệt không hỗ trợ WebCodecs MP4 AudioEncoder (AAC/Opus).');
+}
 
 export function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -459,11 +621,24 @@ export async function assembleVideoBlob(
   prevSnapshotCanvas.height = height;
   const prevCtx = prevSnapshotCanvas.getContext('2d')!;
 
-  const target = new ArrayBufferTarget();
-  const muxer = new Muxer({
+  const selectedVideo = await selectMp4VideoCodec(width, height, fps);
+  const selectedAudio = await selectMp4AudioCodec(sampleRate);
+
+  const target = new Mp4ArrayBufferTarget();
+  const muxer = new Mp4Muxer({
     target,
-    video: { codec: 'V_VP8', width, height, frameRate: fps },
-    audio: { codec: 'A_OPUS', numberOfChannels: 2, sampleRate },
+    video: {
+      codec: selectedVideo.muxerCodec,
+      width,
+      height,
+      frameRate: fps,
+    },
+    audio: {
+      codec: selectedAudio.muxerCodec,
+      numberOfChannels: 2,
+      sampleRate,
+    },
+    fastStart: 'in-memory',
     firstTimestampBehavior: 'offset',
   });
 
@@ -474,13 +649,7 @@ export async function assembleVideoBlob(
       encoderError = err instanceof Error ? err : new Error(String(err));
     },
   });
-  videoEncoder.configure({
-    codec: 'vp8',
-    width,
-    height,
-    bitrate: 4_000_000,
-    framerate: fps,
-  });
+  videoEncoder.configure(selectedVideo.encoderConfig);
 
   const audioEncoder = new AudioEncoder({
     output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
@@ -488,16 +657,11 @@ export async function assembleVideoBlob(
       encoderError = err instanceof Error ? err : new Error(String(err));
     },
   });
-  audioEncoder.configure({
-    codec: 'opus',
-    sampleRate,
-    numberOfChannels: 2,
-    bitrate: 128_000,
-  });
+  audioEncoder.configure(selectedAudio.encoderConfig);
 
   onLog(
     'info',
-    `Đang render ghép ${loadedClips.length} clip (${width}x${height} @ ${fps}fps, WEBM)...`
+    `Đang render ghép ${loadedClips.length} clip (${width}x${height} @ ${fps}fps, MP4 ${selectedVideo.label}/${selectedAudio.label})...`
   );
 
   const timelineAudioEntries: Array<{
@@ -636,17 +800,17 @@ export async function assembleVideoBlob(
     if (encoderError) throw encoderError;
 
     muxer.finalize();
-    const finalBlob = new Blob([target.buffer], { type: 'video/webm' });
+    const finalBlob = new Blob([target.buffer], { type: 'video/mp4' });
 
     onLog(
       'success',
-      `Đã ghép hoàn chỉnh video (${totalDurSec.toFixed(1)}s, ${(finalBlob.size / 1024 / 1024).toFixed(2)} MB).`
+      `Đã ghép hoàn chỉnh video MP4 (${totalDurSec.toFixed(1)}s, ${(finalBlob.size / 1024 / 1024).toFixed(2)} MB).`
     );
 
     return {
       blob: finalBlob,
-      mimeType: 'video/webm',
-      ext: 'webm',
+      mimeType: 'video/mp4',
+      ext: 'mp4',
       durationSec: totalDurSec,
     };
   } finally {

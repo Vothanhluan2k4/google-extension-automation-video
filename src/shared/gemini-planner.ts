@@ -5,6 +5,45 @@ export interface GeminiModelOption {
   label: string;
 }
 
+export type VietnameseVoiceStyle =
+  | 'vn-female-warm'
+  | 'vn-male-story'
+  | 'vn-cheerful'
+  | 'vn-character-dialogue'
+  | 'none';
+
+export const VIETNAMESE_VOICE_OPTIONS: Array<{
+  id: VietnameseVoiceStyle;
+  label: string;
+  promptDesc: string;
+}> = [
+  {
+    id: 'vn-female-warm',
+    label: 'Nữ Việt Nam (ấm áp, tự nhiên)',
+    promptDesc: 'warm, clear, expressive Vietnamese female narrator voice (Southern/Northern natural Vietnamese accent)',
+  },
+  {
+    id: 'vn-male-story',
+    label: 'Nam Việt Nam (trầm ấm, kể chuyện)',
+    promptDesc: 'deep, warm, calm Vietnamese male storytelling narrator voice',
+  },
+  {
+    id: 'vn-cheerful',
+    label: 'Hoạt hình Việt Nam (vui tươi, năng động)',
+    promptDesc: 'cheerful, energetic, playful Vietnamese voiceover',
+  },
+  {
+    id: 'vn-character-dialogue',
+    label: 'Nhân vật tự thoại Tiếng Việt (lip-sync)',
+    promptDesc: 'expressive natural Vietnamese character voice with matching lip-sync',
+  },
+  {
+    id: 'none',
+    label: 'Không chèn giọng đọc (chỉ âm thanh gốc)',
+    promptDesc: '',
+  },
+];
+
 export const GEMINI_MODELS: GeminiModelOption[] = [
   { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Khuyên dùng)' },
   { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash' },
@@ -252,6 +291,7 @@ export async function generateStoryboardWithGemini(params: {
   aspectRatio: AspectRatio;
   defaultMode: SceneMode;
   defaultTransition: TransitionType;
+  voiceStyle?: VietnameseVoiceStyle;
 }): Promise<GeminiStoryboardResult> {
   const apiKey = params.apiKey.trim();
   if (!apiKey) {
@@ -264,9 +304,31 @@ export async function generateStoryboardWithGemini(params: {
 
   const sceneCount = Math.max(2, Math.min(12, Math.round(params.sceneCount || 4)));
   let activeModel = (params.model || 'gemini-3.5-flash-lite').trim();
+  const voiceStyle: VietnameseVoiceStyle = params.voiceStyle ?? 'vn-female-warm';
+  const voiceOpt =
+    VIETNAMESE_VOICE_OPTIONS.find((v) => v.id === voiceStyle) ??
+    VIETNAMESE_VOICE_OPTIONS[0];
+  const includeVoice = voiceStyle !== 'none';
+
+  const voiceRules = includeVoice
+    ? [
+        `- IMPORTANT AUDIO / VIETNAMESE VOICEOVER REQUIREMENT: Every scene MUST include spoken Vietnamese audio inside "videoPrompt" using ${voiceOpt.promptDesc}.`,
+        '- Keep each scene\'s "narration" concise (8-16 Vietnamese words) so it can be spoken naturally inside an 8-second video clip.',
+        voiceStyle === 'vn-character-dialogue'
+          ? '- In every scene\'s "videoPrompt", end with an explicit Audio directive in this format: Audio: The character speaks clearly in natural Vietnamese (' +
+            voiceOpt.promptDesc +
+            ') with matching lip movement: "<exact Vietnamese narration text>". Subtle matching ambient sound effects, no English speech.'
+          : '- In every scene\'s "videoPrompt", end with an explicit Audio directive in this format: Audio: Clear natural Vietnamese voiceover (' +
+            voiceOpt.promptDesc +
+            ') speaking in Vietnamese: "<exact Vietnamese narration text>". Subtle matching ambient sound effects, no English speech.',
+      ]
+    : [
+        '- Keep each scene\'s "narration" concise (8-18 Vietnamese words) for optional subtitles.',
+        '- Focus "videoPrompt" on smooth cinematic visuals and natural ambient sound effects without spoken narration.',
+      ];
 
   const prompt = [
-    'You are an expert cinematic storyboard director & AI video prompt engineer for Google Flow (Imagen + Veo 8-second clips).',
+    'You are an expert cinematic storyboard director & AI video prompt engineer for Google Flow (Imagen + Veo/Omni 8-second clips with native audio).',
     `Create a cohesive ${sceneCount}-scene storyboard in ${params.aspectRatio} framing for this user topic/idea:`,
     `"""${topic}"""`,
     '',
@@ -278,8 +340,8 @@ export async function generateStoryboardWithGemini(params: {
     '    {',
     '      "title": "string (concise Vietnamese title, e.g. Cảnh 1: ...)",',
     '      "imagePrompt": "string (detailed English still-frame prompt optimized for Google Flow Imagen: subject, pose, composition, lighting, background; NO camera movement words)",',
-    '      "videoPrompt": "string (detailed English 8-second motion/camera prompt optimized for Google Flow Veo: smooth camera motion, subject action, atmosphere movement)",',
-    '      "narration": "string (natural Vietnamese voiceover/subtitle sentence, 10-22 words)",',
+    '      "videoPrompt": "string (detailed English 8-second motion/camera prompt optimized for Google Flow Veo/Omni: smooth camera motion, subject action, atmosphere movement, plus the Audio directive if required)",',
+    '      "narration": "string (natural Vietnamese voiceover/subtitle sentence, 8-16 words)",',
     '      "transition": "cut" | "fade" | "dissolve"',
     '    }',
     '  ]',
@@ -289,6 +351,7 @@ export async function generateStoryboardWithGemini(params: {
     `- Output exactly ${sceneCount} scenes forming a clear narrative arc (intro -> development -> climax -> ending).`,
     '- Maintain visual & character consistency across all scenes.',
     `- Each scene will be generated as an ~8s clip in ${params.aspectRatio} framing.`,
+    ...voiceRules,
   ].join('\n');
 
   const requestBody = {
@@ -351,11 +414,24 @@ export async function generateStoryboardWithGemini(params: {
       typeof raw.imagePrompt === 'string' && raw.imagePrompt.trim()
         ? raw.imagePrompt.trim()
         : topic;
-    const videoPrompt =
+    let videoPrompt =
       typeof raw.videoPrompt === 'string' && raw.videoPrompt.trim()
         ? raw.videoPrompt.trim()
         : imagePrompt;
     const narration = typeof raw.narration === 'string' ? raw.narration.trim() : '';
+
+    if (includeVoice && narration) {
+      const hasNarrationQuoted = videoPrompt.includes(narration);
+      const hasVietnameseCue = /vietnamese|tiếng việt/i.test(videoPrompt);
+      if (!hasNarrationQuoted || !hasVietnameseCue) {
+        const cleanBase = videoPrompt.replace(/\.+$/, '');
+        const audioDirective =
+          voiceStyle === 'vn-character-dialogue'
+            ? `Audio: The character speaks clearly in natural Vietnamese (${voiceOpt.promptDesc}) with matching lip movement: "${narration}". Subtle ambient sound effects, no English speech.`
+            : `Audio: Clear natural Vietnamese voiceover (${voiceOpt.promptDesc}) speaking in Vietnamese: "${narration}". Subtle ambient sound effects, no English speech.`;
+        videoPrompt = `${cleanBase}. ${audioDirective}`;
+      }
+    }
     const mode: SceneMode =
       params.defaultMode === 'chain_last_frame'
         ? idx === 0

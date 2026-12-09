@@ -239,12 +239,23 @@ async function main() {
     await page.getByRole('button', { name: /Đề xuất cảnh bằng Gemini/ }).click();
 
     await page.waitForSelector('text=3 cảnh', { timeout: 10_000 });
+    const videoPromptValues = await page
+      .locator('textarea')
+      .evaluateAll((els) => els.map((e) => e.value));
+    assert.ok(
+      videoPromptValues.some(
+        (v) =>
+          v.includes('Vietnamese voiceover') &&
+          v.includes('Đêm buông xuống trên thành phố ánh sáng.')
+      ),
+      'Expected Gemini storyboard scenes to embed Vietnamese voiceover audio cue in videoPrompt'
+    );
     assert.ok(
       geminiGenerateCalls >= 2,
       `Expected automatic retry after 503, got ${geminiGenerateCalls} call(s)`
     );
     console.log(
-      `4. Generated 3 scenes via Gemini AI storyboard planner (auto-recovered from 503 in ${geminiGenerateCalls} calls)`
+      `4. Generated 3 scenes with Vietnamese voiceover cues (auto-recovered from 503 in ${geminiGenerateCalls} calls)`
     );
 
     // Run 1-click Full Auto pipeline: Images -> Chained Videos -> Final Video Assembly
@@ -252,7 +263,7 @@ async function main() {
     await page
       .getByText('Video Hoàn Chỉnh', { exact: true })
       .waitFor({ state: 'visible', timeout: 60_000 });
-    await page.getByRole('button', { name: /Tải về/ }).waitFor({ state: 'visible', timeout: 60_000 });
+    await page.getByRole('button', { name: /Tải về \(\.mp4\)/ }).waitFor({ state: 'visible', timeout: 60_000 });
     const finalVideoEl = page.locator('video').first();
     await finalVideoEl.waitFor({ state: 'visible', timeout: 10_000 });
 
