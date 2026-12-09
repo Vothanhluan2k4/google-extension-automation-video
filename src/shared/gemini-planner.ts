@@ -62,8 +62,13 @@ function mapGeminiHttpError(status: number, bodyText: string): string {
   if (status === 429) {
     return `Đã vượt giới hạn quota / rate limit của Gemini API (429)${detail ? `: ${detail}` : '.'}`;
   }
+  if (status === 503 || status === 500 || status === 502 || status === 504) {
+    return `Máy chủ model Gemini đang quá tải tạm thời (${status}). Hệ thống đã tự thử lại và chuyển model dự phòng nhưng vẫn bận — vui lòng đợi vài giây rồi thử lại hoặc đổi model trong Cài đặt.`;
+  }
   return `Lỗi Gemini API (${status})${detail ? `: ${detail}` : '.'}`;
 }
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function stripMarkdownFences(raw: string): string {
   const trimmed = raw.trim();
@@ -149,23 +154,66 @@ export async function fetchAvailableGeminiModels(
   return models;
 }
 
-async function pickFallbackModel(
+async function listFallbackCandidates(
   apiKey: string,
   failedModel: string
-): Promise<string | null> {
+): Promise<string[]> {
+  const candidates: string[] = [];
   try {
     const available = await fetchAvailableGeminiModels(apiKey);
-    const candidates = available.filter((m) => m.id !== failedModel);
-    if (candidates.length === 0) return null;
-    const preferred =
-      candidates.find((m) => m.id === 'gemini-3.5-flash-lite') ||
-      candidates.find((m) => m.id.includes('flash-lite')) ||
-      candidates.find((m) => m.id.includes('flash')) ||
-      candidates[0];
-    return preferred?.id ?? null;
+    for (const m of available) {
+      if (m.id !== failedModel && !candidates.includes(m.id)) {
+        candidates.push(m.id);
+      }
+    }
   } catch {
-    return null;
+    // Fall back to built-in model list
   }
+  for (const m of GEMINI_MODELS) {
+    if (m.id !== failedModel && !candidates.includes(m.id)) {
+      candidates.push(m.id);
+    }
+  }
+  return candidates.slice(0, 3);
+}
+
+const TRANSIENT_STATUSES = new Set([500, 502, 503, 504]);
+
+async function callGenerateContentResilient(
+  apiKey: string,
+  initialModel: string,
+  body: Record<string, unknown>,
+  options?: { retryDelayMs?: number }
+): Promise<{ ok: boolean; status: number; rawBody: string; usedModel: string }> {
+  const retryDelayMs = options?.retryDelayMs ?? 1200;
+  let last = await postGenerateContent(apiKey, initialModel, body);
+  if (last.ok) {
+    return { ...last, usedModel: initialModel };
+  }
+
+  if (TRANSIENT_STATUSES.has(last.status)) {
+    await sleep(retryDelayMs);
+    last = await postGenerateContent(apiKey, initialModel, body);
+    if (last.ok) {
+      return { ...last, usedModel: initialModel };
+    }
+  }
+
+  if (last.status === 404 || TRANSIENT_STATUSES.has(last.status)) {
+    const fallbacks = await listFallbackCandidates(apiKey, initialModel);
+    for (const candidate of fallbacks) {
+      const attempt = await postGenerateContent(apiKey, candidate, body);
+      if (attempt.ok) {
+        return { ...attempt, usedModel: candidate };
+      }
+      last = attempt;
+      if (attempt.status === 401 || attempt.status === 403) {
+        return { ...attempt, usedModel: candidate };
+      }
+    }
+  }
+
+  return { ...last, usedModel: initialModel };
 }
 
 async function postGenerateContent(
@@ -251,14 +299,12 @@ export async function generateStoryboardWithGemini(params: {
     },
   };
 
-  let result = await postGenerateContent(apiKey, activeModel, requestBody);
-  if (!result.ok && result.status === 404) {
-    const fallbackModel = await pickFallbackModel(apiKey, activeModel);
-    if (fallbackModel) {
-      activeModel = fallbackModel;
-      result = await postGenerateContent(apiKey, activeModel, requestBody);
-    }
-  }
+  const result = await callGenerateContentResilient(
+    apiKey,
+    activeModel,
+    requestBody
+  );
+  activeModel = result.usedModel;
 
   if (!result.ok) {
     throw new Error(mapGeminiHttpError(result.status, result.rawBody));
@@ -361,14 +407,8 @@ export async function testGeminiApiKey(
   };
 
   try {
-    let result = await postGenerateContent(key, targetModel, body);
-    if (!result.ok && result.status === 404) {
-      const fallbackModel = await pickFallbackModel(key, targetModel);
-      if (fallbackModel) {
-        targetModel = fallbackModel;
-        result = await postGenerateContent(key, targetModel, body);
-      }
-    }
+    const result = await callGenerateContentResilient(key, targetModel, body);
+    targetModel = result.usedModel;
 
     if (!result.ok) {
       return { ok: false, message: mapGeminiHttpError(result.status, result.rawBody) };

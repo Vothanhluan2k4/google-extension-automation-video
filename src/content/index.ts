@@ -1,3 +1,4 @@
+import { detectAuthOrChallenge } from '../shared/challenge-detector';
 import type {
   DomElementSnapshot,
   InspectDomResponse,
@@ -82,36 +83,7 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
   }
 
   function checkAuthOrChallenge(): string | null {
-    const url = location.href.toLowerCase();
-    if (
-      url.includes('accounts.google.com') ||
-      url.includes('/signin') ||
-      url.includes('/challenge') ||
-      url.includes('servicelogin')
-    ) {
-      return 'Tab hiện tại đang ở trang đăng nhập Google. Hãy đăng nhập xong trên Flow rồi bấm Tiếp tục (Resume).';
-    }
-
-    const bodyText = (document.body?.innerText || '').toLowerCase();
-    const phrases = [
-      'verify you are human',
-      'i am not a robot',
-      'tôi không phải người máy',
-      'xác minh bạn là con người',
-      'unusual traffic',
-    ];
-    if (phrases.some((p) => bodyText.includes(p))) {
-      return 'Trang web yêu cầu xác minh bảo mật (CAPTCHA). Vui lòng xác nhận trực tiếp trên trang rồi bấm Tiếp tục (Resume).';
-    }
-
-    const captchaFrame = document.querySelector(
-      'iframe[src*="recaptcha"], iframe[src*="turnstile"], iframe[src*="hcaptcha"]'
-    );
-    if (captchaFrame) {
-      return 'Phát hiện hộp thoại xác minh CAPTCHA trên trang. Hãy hoàn tất trên tab Flow rồi bấm Tiếp tục (Resume).';
-    }
-
-    return null;
+    return detectAuthOrChallenge(document, window);
   }
 
   function setPromptValue(el: HTMLElement, text: string): void {
@@ -131,10 +103,25 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
     } else {
-      el.textContent = text;
-      el.dispatchEvent(
-        new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' })
-      );
+      let inserted = false;
+      try {
+        const sel = window.getSelection();
+        if (sel) {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        inserted = document.execCommand('insertText', false, text);
+      } catch {
+        inserted = false;
+      }
+      if (!inserted) {
+        el.textContent = text;
+        el.dispatchEvent(
+          new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' })
+        );
+      }
       el.dispatchEvent(new Event('change', { bubbles: true }));
     }
   }
@@ -240,41 +227,102 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     };
   }
 
+  function getPromptValue(el: HTMLElement): string {
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'textarea' || tag === 'input') {
+      return (el as HTMLTextAreaElement | HTMLInputElement).value || '';
+    }
+    return el.innerText || el.textContent || '';
+  }
+
+  function isNonSubmitComposerButton(btn: Element): boolean {
+    const text = ((btn as HTMLElement).innerText || btn.textContent || '').trim();
+    const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+    if (
+      text === '+' ||
+      text === '×' ||
+      text === '✕' ||
+      text === 'x' ||
+      text === 'X' ||
+      text === 'close' ||
+      text === 'add'
+    ) {
+      return true;
+    }
+    return /attach|upload|add|thêm|đính kèm|tải lên|clear|close|xóa|đóng|cancel|hủy|remove|dismiss/i.test(
+      label
+    );
+  }
+
   function findComposerContainer(promptBox: HTMLElement): HTMLElement {
     let curr: HTMLElement | null = promptBox;
-    let best: HTMLElement = promptBox.parentElement || document.body;
-    for (let depth = 0; depth < 4 && curr?.parentElement; depth++) {
+    let firstWithOneBtn: HTMLElement | null = null;
+    for (let depth = 0; depth < 6 && curr?.parentElement; depth++) {
       curr = curr.parentElement;
+      if (curr === document.body || curr === document.documentElement) break;
       const rect = curr.getBoundingClientRect();
-      if (rect.height > 0 && rect.height <= 320 && rect.width <= 900) {
-        best = curr;
+      if (rect.height <= 0 || rect.height > window.innerHeight * 0.9 || rect.width > 950) {
+        continue;
+      }
+      const visibleBtns = Array.from(curr.querySelectorAll('button')).filter((btn) =>
+        isElementVisible(btn)
+      );
+      if (visibleBtns.length >= 2) {
+        return curr;
+      }
+      if (visibleBtns.length >= 1 && !firstWithOneBtn) {
+        firstWithOneBtn = curr;
       }
     }
-    return best;
+    return firstWithOneBtn || promptBox.parentElement || document.body;
   }
 
   async function findSubmitButton(
     promptBox: HTMLElement,
     selectors: string[]
   ): Promise<HTMLElement | null> {
-    const matched = await findFirstVisible(selectors, 1200);
-    if (matched) return matched;
-
     const container = findComposerContainer(promptBox);
-    const buttons = Array.from(container.querySelectorAll('button')).filter((btn) => {
-      if (!isElementVisible(btn)) return false;
-      const text = (btn.innerText || btn.textContent || '').trim();
-      const label = (btn.getAttribute('aria-label') || '').toLowerCase();
-      if (text === '+' || /attach|upload|add|thêm|đính kèm|tải lên/i.test(label)) {
-        return false;
+    const promptRect = promptBox.getBoundingClientRect();
+
+    // First prefer any configured submit selector inside the composer container
+    for (const sel of selectors) {
+      const matches = querySelectorWithHasText(sel).filter(
+        (el) =>
+          container.contains(el) &&
+          isElementVisible(el) &&
+          !isNonSubmitComposerButton(el)
+      );
+      if (matches.length > 0) {
+        return matches[matches.length - 1] as HTMLElement;
       }
-      return true;
-    });
-    if (buttons.length === 0) return null;
-    buttons.sort(
-      (a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left
+    }
+
+    // Next pick bottom-most, right-most action button inside the composer
+    const composerButtons = Array.from(container.querySelectorAll('button')).filter(
+      (btn) => isElementVisible(btn) && !isNonSubmitComposerButton(btn)
     );
-    return buttons[buttons.length - 1] as HTMLElement;
+    if (composerButtons.length > 0) {
+      const bottomRowButtons = composerButtons.filter(
+        (btn) => btn.getBoundingClientRect().top >= promptRect.bottom - 48
+      );
+      const pool = bottomRowButtons.length > 0 ? bottomRowButtons : composerButtons;
+      pool.sort((a, b) => {
+        const ra = a.getBoundingClientRect();
+        const rb = b.getBoundingClientRect();
+        const rowDiff = Math.round(rb.bottom / 24) - Math.round(ra.bottom / 24);
+        if (rowDiff !== 0) return rowDiff;
+        return rb.right - ra.right;
+      });
+      return pool[0] as HTMLElement;
+    }
+
+    // Last fallback: global selector search rejecting non-submit buttons and long suggestion cards
+    const matched = await findFirstVisible(selectors, 800);
+    if (matched && !isNonSubmitComposerButton(matched)) {
+      const textLen = (matched.innerText || matched.textContent || '').trim().length;
+      if (textLen <= 20) return matched;
+    }
+    return null;
   }
 
   async function tryFindOrOpenFileInput(
@@ -300,11 +348,25 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
           );
         }) as HTMLElement | undefined) ?? null;
 
-      if (!attachBtn && buttons.length >= 2) {
-        buttons.sort(
-          (a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left
-        );
-        attachBtn = buttons[0] as HTMLElement;
+      if (!attachBtn) {
+        const bottomButtons = buttons.filter((btn) => {
+          const text = (btn.innerText || btn.textContent || '').trim();
+          const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+          if (text === '×' || text === '✕' || /clear|close|xóa|đóng/i.test(label)) {
+            return false;
+          }
+          return true;
+        });
+        if (bottomButtons.length >= 2) {
+          bottomButtons.sort((a, b) => {
+            const ra = a.getBoundingClientRect();
+            const rb = b.getBoundingClientRect();
+            const rowDiff = Math.round(rb.bottom / 24) - Math.round(ra.bottom / 24);
+            if (rowDiff !== 0) return rowDiff;
+            return ra.left - rb.left;
+          });
+          attachBtn = bottomButtons[0] as HTMLElement;
+        }
       }
     }
 
@@ -342,6 +404,39 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     return promptBox;
   }
 
+  function clickButtonFully(btn: HTMLElement): void {
+    try {
+      btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+      btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
+      btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    } catch {
+      // Fallback to native click only
+    }
+    btn.click();
+  }
+
+  function dispatchEnter(el: HTMLElement, ctrlKey = false): void {
+    el.focus();
+    const eventInit: KeyboardEventInit = {
+      key: 'Enter',
+      code: 'Enter',
+      keyCode: 13,
+      which: 13,
+      ctrlKey,
+      bubbles: true,
+      cancelable: true,
+    };
+    el.dispatchEvent(new KeyboardEvent('keydown', eventInit));
+    el.dispatchEvent(new KeyboardEvent('keypress', eventInit));
+    el.dispatchEvent(new KeyboardEvent('keyup', eventInit));
+  }
+
+  function isPromptCleared(promptBox: HTMLElement): boolean {
+    if (!isElementVisible(promptBox)) return true;
+    return getPromptValue(promptBox).trim().length === 0;
+  }
+
   async function submitPrompt(
     promptBox: HTMLElement,
     selectors: SelectorConfig,
@@ -351,49 +446,77 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     const genBtn = await findSubmitButton(promptBox, selectors.generateButton);
     if (genBtn) {
       const waitEnableUntil = Date.now() + 1500;
-      while (genBtn.hasAttribute('disabled') && Date.now() < waitEnableUntil) {
+      while (
+        (genBtn.hasAttribute('disabled') || genBtn.getAttribute('aria-disabled') === 'true') &&
+        Date.now() < waitEnableUntil
+      ) {
         await sleep(150);
       }
-      if (!genBtn.hasAttribute('disabled')) {
-        genBtn.click();
-        postEvent({
-          type: 'LOG',
-          level: 'info',
-          message:
-            kind === 'image'
-              ? '[Flow Tab] Đã gửi lệnh tạo ảnh lên Flow...'
-              : '[Flow Tab] Đã gửi lệnh tạo video, đang đợi Flow render...',
-        });
-        return;
+      if (!genBtn.hasAttribute('disabled') && genBtn.getAttribute('aria-disabled') !== 'true') {
+        clickButtonFully(genBtn);
+        await sleep(450);
+        if (isPromptCleared(promptBox)) {
+          postEvent({
+            type: 'LOG',
+            level: 'info',
+            message:
+              kind === 'image'
+                ? '[Flow Tab] Đã gửi lệnh tạo ảnh lên Flow...'
+                : '[Flow Tab] Đã gửi lệnh tạo video, đang đợi Flow render...',
+          });
+          return;
+        }
       }
     }
 
-    promptBox.focus();
-    promptBox.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'Enter',
-        code: 'Enter',
-        keyCode: 13,
-        which: 13,
-        bubbles: true,
-        cancelable: true,
-      })
-    );
-    promptBox.dispatchEvent(
-      new KeyboardEvent('keyup', {
-        key: 'Enter',
-        code: 'Enter',
-        keyCode: 13,
-        which: 13,
-        bubbles: true,
-        cancelable: true,
-      })
-    );
+    dispatchEnter(promptBox, false);
+    const form = promptBox.closest('form');
+    if (form && typeof form.requestSubmit === 'function') {
+      try {
+        form.requestSubmit();
+      } catch {
+        // Ignore
+      }
+    }
+    await sleep(450);
+    if (isPromptCleared(promptBox)) {
+      postEvent({
+        type: 'LOG',
+        level: 'info',
+        message: '[Flow Tab] Đã gửi lệnh bằng phím Enter...',
+      });
+      return;
+    }
+
+    dispatchEnter(promptBox, true);
+    const retryBtn = await findSubmitButton(promptBox, selectors.generateButton);
+    if (
+      retryBtn &&
+      !retryBtn.hasAttribute('disabled') &&
+      retryBtn.getAttribute('aria-disabled') !== 'true'
+    ) {
+      clickButtonFully(retryBtn);
+    }
     postEvent({
       type: 'LOG',
       level: 'info',
-      message: '[Flow Tab] Đã gửi lệnh bằng phím Enter...',
+      message:
+        kind === 'image'
+          ? '[Flow Tab] Đã gửi lệnh tạo ảnh lên Flow...'
+          : '[Flow Tab] Đã gửi lệnh tạo video, đang đợi Flow render...',
     });
+  }
+
+  function countClarificationSignals(): { radios: number; feedbackBtns: number } {
+    const radios = Array.from(
+      document.querySelectorAll('[role="radio"], input[type="radio"]')
+    ).filter((el) => isElementVisible(el)).length;
+    const feedbackBtns = Array.from(
+      document.querySelectorAll(
+        'button[aria-label*="Sao chép" i], button[aria-label*="Copy" i], button[aria-label*="Thích" i], button[aria-label*="Good" i], button[aria-label*="Tốt" i]'
+      )
+    ).filter((el) => isElementVisible(el)).length;
+    return { radios, feedbackBtns };
   }
 
   async function waitForResult(
@@ -402,9 +525,16 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     timeoutMs: number,
     kind: 'image' | 'video',
     postEvent: (ev: PortEvent) => void,
-    requestId: string
+    requestId: string,
+    promptBox: HTMLElement,
+    originalPrompt: string,
+    initialSignals: { radios: number; feedbackBtns: number }
   ): Promise<string> {
     const deadline = Date.now() + timeoutMs;
+    let prevSignals = initialSignals;
+    let lastSubmitAt = Date.now();
+    let autoConfirmCount = 0;
+
     await sleep(2000);
 
     while (Date.now() < deadline) {
@@ -434,6 +564,35 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       const newSrc = findNewMediaSrc(selectors.latestResultMedia, prevUrls, kind);
       if (!busy && newSrc) {
         return newSrc;
+      }
+
+      if (!busy && !newSrc && autoConfirmCount < 2 && Date.now() - lastSubmitAt >= 8000) {
+        const currSignals = countClarificationSignals();
+        if (
+          currSignals.radios > prevSignals.radios ||
+          currSignals.feedbackBtns > prevSignals.feedbackBtns
+        ) {
+          autoConfirmCount++;
+          prevSignals = currSignals;
+          lastSubmitAt = Date.now();
+          postEvent({
+            type: 'LOG',
+            level: 'info',
+            message: '[Flow Tab] Flow đang hỏi thêm xác nhận, tự động yêu cầu tạo trực tiếp ngay...',
+          });
+          const activePromptBox = isElementVisible(promptBox)
+            ? promptBox
+            : await findFirstVisible(selectors.promptTextarea, 2000);
+          if (activePromptBox) {
+            const confirmMsg =
+              kind === 'image'
+                ? `Hãy tạo ngay 1 hình ảnh hoàn chỉnh theo đúng mô tả sau, không hỏi thêm hay đưa ra lựa chọn: ${originalPrompt}`
+                : `Hãy tạo ngay 1 video 8 giây hoàn chỉnh theo đúng mô tả sau, không hỏi thêm hay đưa ra lựa chọn: ${originalPrompt}`;
+            setPromptValue(activePromptBox, confirmMsg);
+            await sleep(350);
+            await submitPrompt(activePromptBox, selectors, postEvent, kind);
+          }
+        }
       }
 
       await sleep(2000);
@@ -501,12 +660,13 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
 
     const finalPrompt = switchedTab
       ? req.prompt
-      : `Create a high-resolution ${req.aspectRatio} cinematic image: ${req.prompt}`;
+      : `Generate 1 single high-resolution ${req.aspectRatio} cinematic image immediately without asking follow-up questions or giving options. Use this exact scene description: ${req.prompt}`;
 
     setPromptValue(promptBox, finalPrompt);
     await sleep(350);
 
     const prevUrls = snapshotMediaUrls(selectors.latestResultMedia);
+    const initialSignals = countClarificationSignals();
     await submitPrompt(promptBox, selectors, postEvent, 'image');
 
     try {
@@ -516,7 +676,10 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
         req.timeoutMs,
         'image',
         postEvent,
-        req.requestId
+        req.requestId,
+        promptBox,
+        req.prompt,
+        initialSignals
       );
       const { dataUrl, mimeType } = await fetchSrcAsDataUrl(newSrc);
       postEvent({ type: 'DONE', requestId: req.requestId, dataUrl, mimeType });
@@ -604,13 +767,14 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     const finalPrompt = switchedTab
       ? req.prompt
       : uploadedFrames
-      ? `Create an 8-second ${req.aspectRatio} cinematic video animating the attached frame: ${req.prompt}`
-      : `Create an 8-second ${req.aspectRatio} cinematic video: ${req.prompt}`;
+      ? `Generate 1 single 8-second ${req.aspectRatio} cinematic video immediately animating the attached frame without asking follow-up questions or giving options. Motion & action: ${req.prompt}`
+      : `Generate 1 single 8-second ${req.aspectRatio} cinematic video immediately without asking follow-up questions or giving options. Scene & motion: ${req.prompt}`;
 
     setPromptValue(promptBox, finalPrompt);
     await sleep(350);
 
     const prevUrls = snapshotMediaUrls(selectors.latestResultMedia);
+    const initialSignals = countClarificationSignals();
     await submitPrompt(promptBox, selectors, postEvent, 'video');
 
     try {
@@ -620,7 +784,10 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
         req.timeoutMs,
         'video',
         postEvent,
-        req.requestId
+        req.requestId,
+        promptBox,
+        req.prompt,
+        initialSignals
       );
       const { dataUrl, mimeType } = await fetchSrcAsDataUrl(newSrc);
       postEvent({ type: 'DONE', requestId: req.requestId, dataUrl, mimeType });

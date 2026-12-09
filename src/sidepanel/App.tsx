@@ -258,8 +258,12 @@ export default function App() {
 
       setScenes(await listScenes(activeProject.id));
       setTab('storyboard');
+      const fallbackNote =
+        res.usedModel && res.usedModel !== latestSettings.geminiModel
+          ? ` (Model dự phòng: ${res.usedModel})`
+          : '';
       showToast(
-        `Đã tạo ${res.scenes.length} cảnh bằng Gemini AI! Bấm "Tự Động Chạy Trọn Bộ" để chạy trên Flow.`
+        `Đã tạo ${res.scenes.length} cảnh bằng Gemini AI!${fallbackNote} Bấm "Tự Động Chạy Trọn Bộ" để chạy trên Flow.`
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));

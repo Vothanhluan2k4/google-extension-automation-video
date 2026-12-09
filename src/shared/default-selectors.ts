@@ -11,17 +11,12 @@ export const DEFAULT_SELECTORS: SelectorConfig = {
   ],
   imageModeTab: [
     'button[role="tab"]:has-text("Image")',
-    'button:has-text("Create Image")',
-    'button:has-text("Images")',
-    'button:has-text("Hình ảnh")',
-    'button:has-text("Tạo ảnh")',
     '[role="tab"]:has-text("Image")',
+    'button[role="tab"]:has-text("Hình ảnh")',
+    '[role="tab"]:has-text("Hình ảnh")',
   ],
   videoModeTab: [
     'button[role="tab"]:has-text("Video")',
-    'button:has-text("Text to Video")',
-    'button:has-text("Create Video")',
-    'button:has-text("Tạo video")',
     '[role="tab"]:has-text("Video")',
   ],
   framesToVideoTab: [
@@ -87,11 +82,7 @@ export const DEFAULT_SELECTORS: SelectorConfig = {
     'button[aria-label*="Gửi" i]',
     'button[aria-label*="Submit" i]',
     'button[aria-label*="Send" i]',
-    'button[aria-label*="Tạo" i]',
     'button[aria-label*="Generate" i]',
-    'button[aria-label*="Create" i]',
-    'button:has-text("Generate")',
-    'button:has-text("Tạo")',
     'button[type="submit"]',
   ],
   generatingIndicator: [

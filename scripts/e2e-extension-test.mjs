@@ -109,12 +109,51 @@ async function main() {
     });
     await page.setViewportSize({ width: 440, height: 860 });
 
-    // Mock Gemini REST API endpoint on browser context and assert default model is gemini-3.5-flash-lite
+    // Mock Gemini REST API endpoint: fail 1st request with 503 high demand, succeed on automatic retry
+    let geminiGenerateCalls = 0;
     await context.route('https://generativelanguage.googleapis.com/**', async (route) => {
-      assert.ok(
-        route.request().url().includes('gemini-3.5-flash-lite'),
-        `Expected Gemini request to use gemini-3.5-flash-lite, got ${route.request().url()}`
-      );
+      const reqUrl = route.request().url();
+      if (!reqUrl.includes(':generateContent')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            models: [
+              {
+                name: 'models/gemini-3.5-flash-lite',
+                displayName: 'Gemini 3.5 Flash-Lite',
+                supportedGenerationMethods: ['generateContent'],
+              },
+              {
+                name: 'models/gemini-3.5-flash',
+                displayName: 'Gemini 3.5 Flash',
+                supportedGenerationMethods: ['generateContent'],
+              },
+            ],
+          }),
+        });
+        return;
+      }
+
+      geminiGenerateCalls++;
+      if (geminiGenerateCalls === 1) {
+        assert.ok(
+          reqUrl.includes('gemini-3.5-flash-lite'),
+          `Expected Gemini request to use gemini-3.5-flash-lite, got ${reqUrl}`
+        );
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: {
+              message:
+                'This model is currently experiencing high demand. Spikes in demand are usually temporary.',
+            },
+          }),
+        });
+        return;
+      }
+
       const payload = {
         projectTitle: 'Sài Gòn Tương Lai',
         stylePrompt: 'Cyberpunk cinematic 35mm neon rain',
@@ -184,7 +223,13 @@ async function main() {
     await page.getByRole('button', { name: /Đề xuất cảnh bằng Gemini/ }).click();
 
     await page.waitForSelector('text=3 cảnh', { timeout: 10_000 });
-    console.log('4. Generated 3 scenes via Gemini AI storyboard planner');
+    assert.ok(
+      geminiGenerateCalls >= 2,
+      `Expected automatic retry after 503, got ${geminiGenerateCalls} call(s)`
+    );
+    console.log(
+      `4. Generated 3 scenes via Gemini AI storyboard planner (auto-recovered from 503 in ${geminiGenerateCalls} calls)`
+    );
 
     // Run 1-click Full Auto pipeline: Images -> Chained Videos -> Final Video Assembly
     await page.getByRole('button', { name: /Tự Động Chạy Trọn Bộ/ }).click();
@@ -228,27 +273,184 @@ async function main() {
       `Expected duration > 4s, got ${videoStats.duration}`
     );
 
-    // Verify dist/content.js executes cleanly on a mock Vietnamese Flow project DOM
+    // Verify dist/content.js executes cleanly on a mock Vietnamese Flow project DOM:
+    // - Never clicks starter suggestion chips ("Tạo một vài phiên bản của một hình ảnh")
+    // - Fills "Bạn muốn tạo gì?" and clicks icon-only "->" send button
+    // - Ignores passive invisible reCAPTCHA badges while still flagging real visible CAPTCHA frames
     const mockFlowPage = await context.newPage();
     mockFlowPage.on('pageerror', (err) => pageErrors.push(err.message));
     await mockFlowPage.setContent(`
       <html><body>
-        <main>
+        <main id="gallery">
           <div>Bắt đầu tạo hoặc thả nội dung nghe nhìn</div>
         </main>
-        <div>
-          <textarea placeholder="Bạn muốn tạo gì?"></textarea>
-          <button type="button">+</button>
-          <button type="button" aria-label="Gửi">→</button>
+        <div id="starter-chips">
+          <button id="chip-variants" type="button">Tạo một vài phiên bản của một hình ảnh</button>
+          <button id="chip-board" type="button">Tạo bản vẽ ý tưởng</button>
+        </div>
+        <div id="composer" style="width:360px;height:480px;position:relative;display:flex;flex-direction:column;justify-content:space-between;">
+          <div style="position:relative;flex:1;">
+            <textarea id="flow-prompt" placeholder="Bạn muốn tạo gì?" style="width:100%;height:380px;"></textarea>
+            <button id="btn-clear" type="button" style="position:absolute;top:8px;right:8px;">×</button>
+          </div>
+          <div id="composer-footer" style="display:flex;justify-content:space-between;align-items:center;">
+            <button id="btn-attach" type="button">+</button>
+            <button id="btn-send" type="button">→</button>
+          </div>
+        </div>
+        <div class="grecaptcha-badge">
+          <iframe src="about:blank#recaptcha/enterprise/anchor?size=invisible" style="width:256px;height:60px;"></iframe>
+        </div>
+        <div style="visibility:hidden;opacity:0;position:absolute;top:-10000px;">
+          <iframe src="about:blank#recaptcha/enterprise/bframe" style="width:400px;height:580px;"></iframe>
         </div>
       </body></html>
     `);
+    await mockFlowPage.evaluate(() => {
+      window.__chipClicks = 0;
+      window.__clearClicks = 0;
+      window.__sendClicks = 0;
+      window.__sentPrompt = '';
+      document.getElementById('chip-variants').addEventListener('click', () => {
+        window.__chipClicks++;
+      });
+      document.getElementById('chip-board').addEventListener('click', () => {
+        window.__chipClicks++;
+      });
+      document.getElementById('btn-clear').addEventListener('click', () => {
+        window.__clearClicks++;
+      });
+      document.getElementById('btn-send').addEventListener('click', () => {
+        window.__sendClicks++;
+        const promptEl = document.getElementById('flow-prompt');
+        window.__sentPrompt = promptEl.value;
+        promptEl.value = '';
+        const canvas = document.createElement('canvas');
+        canvas.width = 256;
+        canvas.height = 256;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#4f46e5';
+        ctx.fillRect(0, 0, 256, 256);
+        const img = document.createElement('img');
+        img.src = canvas.toDataURL('image/png');
+        document.getElementById('gallery').appendChild(img);
+      });
+
+      window.__portEvents = [];
+      window.chrome = {
+        runtime: {
+          onMessage: {
+            addListener(fn) {
+              window.__testOnMsg = fn;
+            },
+          },
+          onConnect: {
+            addListener(fn) {
+              window.__testOnConnect = fn;
+            },
+          },
+        },
+      };
+    });
     await mockFlowPage.addScriptTag({ path: path.join(DIST_DIR, 'content.js') });
     const loadedFlag = await mockFlowPage.evaluate(
       () => window.__FLOW_STUDIO_CONTENT_LOADED__ === true
     );
     assert.equal(loadedFlag, true, 'content.js did not set __FLOW_STUDIO_CONTENT_LOADED__');
-    console.log('6. Verified dist/content.js executes cleanly on mock Vietnamese Flow DOM');
+
+    // Run RUN_IMAGE through the registered port handler on a tall 480px composer with top-right x button
+    const runImageRes = await mockFlowPage.evaluate(async () => {
+      return await new Promise((resolve) => {
+        const port = {
+          name: 'flow-automation',
+          onMessage: {
+            addListener(cb) {
+              port._onMessage = cb;
+            },
+          },
+          postMessage(ev) {
+            window.__portEvents.push(ev);
+            if (ev.type === 'DONE' || ev.type === 'ERROR' || ev.type === 'PAUSE_FOR_USER') {
+              resolve({
+                finalEvent: ev,
+                chipClicks: window.__chipClicks,
+                clearClicks: window.__clearClicks,
+                sendClicks: window.__sendClicks,
+                promptValue: window.__sentPrompt,
+              });
+            }
+          },
+        };
+        window.__testOnConnect(port);
+        port._onMessage({
+          type: 'RUN_IMAGE',
+          requestId: 'test-img-1',
+          prompt: 'Cinematic rainy Saigon street',
+          aspectRatio: '16:9',
+          referenceDataUrls: [],
+          timeoutMs: 10000,
+          selectors: {
+            flowUrl: 'https://flow.google.com/?pli=1',
+            newProjectButton: ['button:has-text("Dự án mới")'],
+            imageModeTab: ['button[role="tab"]:has-text("Image")', '[role="tab"]:has-text("Hình ảnh")'],
+            videoModeTab: ['button[role="tab"]:has-text("Video")'],
+            framesToVideoTab: [],
+            ingredientsTab: [],
+            promptTextarea: ['textarea[placeholder*="Bạn muốn tạo gì" i]', 'textarea'],
+            attachButton: ['button[aria-label*="Thêm" i]'],
+            fileUploadInput: ['input[type="file"]'],
+            aspectRatioButton: ['button[aria-label*="aspect" i]'],
+            aspect16x9Option: ['[role="option"]:has-text("16:9")'],
+            aspect9x16Option: ['[role="option"]:has-text("9:16")'],
+            generateButton: ['button[aria-label*="Gửi" i]', 'button[type="submit"]'],
+            generatingIndicator: ['[role="progressbar"]'],
+            latestResultMedia: ['video[src]', 'main img'],
+            downloadButton: [],
+            errorToast: ['[role="alert"]'],
+          },
+        });
+      });
+    });
+    assert.equal(runImageRes.finalEvent.type, 'DONE', `Expected DONE, got ${JSON.stringify(runImageRes.finalEvent)}`);
+    assert.equal(runImageRes.chipClicks, 0, 'Starter suggestion chips must NEVER be clicked');
+    assert.equal(runImageRes.clearClicks, 0, 'Top-right x clear button must NEVER be clicked');
+    assert.equal(runImageRes.sendClicks, 1, 'Composer -> send button must be clicked once even when height > 320px');
+    assert.ok(
+      runImageRes.promptValue.includes('without asking follow-up questions'),
+      'Expected direct zero-question prompt framing'
+    );
+
+    const passiveResult = await mockFlowPage.evaluate(() => {
+      let out = null;
+      window.__testOnMsg({ type: 'INSPECT_DOM' }, {}, (res) => {
+        out = res;
+      });
+      return out;
+    });
+    assert.equal(
+      passiveResult?.needsLogin,
+      false,
+      'Passive invisible reCAPTCHA badge/hidden bframe must NOT trigger CAPTCHA pause'
+    );
+
+    const visibleChallengeResult = await mockFlowPage.evaluate(() => {
+      const iframe = document.createElement('iframe');
+      iframe.src = 'about:blank#recaptcha/enterprise/bframe';
+      iframe.style.cssText =
+        'position:fixed;top:100px;left:100px;width:400px;height:500px;visibility:visible;opacity:1;';
+      document.body.appendChild(iframe);
+      let out = null;
+      window.__testOnMsg({ type: 'INSPECT_DOM' }, {}, (res) => {
+        out = res;
+      });
+      return out;
+    });
+    assert.equal(
+      visibleChallengeResult?.needsLogin,
+      true,
+      'Visible interactive CAPTCHA challenge frame MUST trigger CAPTCHA pause'
+    );
+    console.log('6. Verified dist/content.js composer targeting, zero chip clicks, and CAPTCHA checks');
 
     assert.equal(pageErrors.length, 0, `Page errors detected: ${pageErrors.join('; ')}`);
     console.log('CHROME EXTENSION E2E TEST PASSED!');

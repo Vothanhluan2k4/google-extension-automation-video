@@ -339,18 +339,56 @@ export async function saveSettings(patch: Partial<AppSettings>): Promise<AppSett
   return next;
 }
 
+const LEGACY_BROAD_SELECTORS = new Set([
+  'button:has-text("Hình ảnh")',
+  'button:has-text("Tạo ảnh")',
+  'button:has-text("Create Image")',
+  'button:has-text("Images")',
+  'button:has-text("Tạo video")',
+  'button:has-text("Create Video")',
+  'button:has-text("Text to Video")',
+  'button:has-text("Tạo")',
+]);
+
+function sanitizeSelectorsConfig(raw?: Partial<SelectorConfig>): SelectorConfig {
+  const merged: SelectorConfig = {
+    ...DEFAULT_SELECTORS,
+    ...(raw ?? {}),
+  };
+
+  const cleanList = (list: string[] | undefined, fallback: string[]): string[] => {
+    const filtered = (list ?? fallback).filter((s) => !LEGACY_BROAD_SELECTORS.has(s));
+    return filtered.length > 0 ? filtered : [...fallback];
+  };
+
+  merged.imageModeTab = cleanList(merged.imageModeTab, DEFAULT_SELECTORS.imageModeTab);
+  merged.videoModeTab = cleanList(merged.videoModeTab, DEFAULT_SELECTORS.videoModeTab);
+  merged.generateButton = cleanList(
+    merged.generateButton,
+    DEFAULT_SELECTORS.generateButton
+  );
+
+  if (!merged.promptTextarea?.includes('textarea[placeholder*="Bạn muốn tạo gì" i]')) {
+    merged.promptTextarea = Array.from(
+      new Set([...DEFAULT_SELECTORS.promptTextarea, ...(merged.promptTextarea ?? [])])
+    );
+  }
+  if (!merged.attachButton || merged.attachButton.length === 0) {
+    merged.attachButton = [...(DEFAULT_SELECTORS.attachButton ?? [])];
+  }
+
+  return merged;
+}
+
 export async function loadSelectors(): Promise<SelectorConfig> {
   if (hasChromeStorage()) {
     const data = await chrome.storage.local.get('selectorsConfig');
-    return {
-      ...DEFAULT_SELECTORS,
-      ...(data.selectorsConfig as Partial<SelectorConfig>),
-    };
+    return sanitizeSelectorsConfig(data.selectorsConfig as Partial<SelectorConfig>);
   }
   const raw = localStorage.getItem('flowstudio_selectors');
-  return raw
-    ? { ...DEFAULT_SELECTORS, ...JSON.parse(raw) }
-    : structuredClone(DEFAULT_SELECTORS);
+  return sanitizeSelectorsConfig(
+    raw ? (JSON.parse(raw) as Partial<SelectorConfig>) : undefined
+  );
 }
 
 export async function saveSelectors(cfg: SelectorConfig): Promise<SelectorConfig> {
