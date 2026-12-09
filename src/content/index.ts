@@ -30,14 +30,41 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     return rect.width > 0 && rect.height > 0;
   }
 
+  function queryAllDeep(
+    root: Document | ShadowRoot | Element,
+    selector: string
+  ): Element[] {
+    const out: Element[] = [];
+    const seen = new Set<Element>();
+
+    const walk = (node: Document | ShadowRoot | Element) => {
+      try {
+        for (const el of Array.from(node.querySelectorAll(selector))) {
+          if (!seen.has(el)) {
+            seen.add(el);
+            out.push(el);
+          }
+        }
+      } catch {
+        // Ignore invalid selector on this root
+      }
+
+      const descendants = node.querySelectorAll('*');
+      for (const el of Array.from(descendants)) {
+        if (el.shadowRoot) {
+          walk(el.shadowRoot);
+        }
+      }
+    };
+
+    walk(root);
+    return out;
+  }
+
   function querySelectorWithHasText(selector: string): Element[] {
     const hasTextMatch = selector.match(/^(.*):has-text\((["'])(.*?)\2\)(.*)$/i);
     if (!hasTextMatch) {
-      try {
-        return Array.from(document.querySelectorAll(selector));
-      } catch {
-        return [];
-      }
+      return queryAllDeep(document, selector);
     }
 
     const prefix = hasTextMatch[1].trim() || '*';
@@ -45,13 +72,7 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     const suffix = hasTextMatch[4].trim();
     const base = `${prefix}${suffix}` || '*';
 
-    let candidates: Element[] = [];
-    try {
-      candidates = Array.from(document.querySelectorAll(base));
-    } catch {
-      return [];
-    }
-
+    const candidates = queryAllDeep(document, base);
     return candidates.filter((el) => {
       const text = ((el as HTMLElement).innerText || el.textContent || '').toLowerCase();
       return text.includes(needle);
@@ -254,17 +275,33 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     );
   }
 
+  function isElementDisabled(el: Element): boolean {
+    if (el.hasAttribute('disabled')) return true;
+    if ((el as HTMLButtonElement).disabled === true) return true;
+    if (el.getAttribute('aria-disabled') === 'true') return true;
+    return false;
+  }
+
+  function getParentOrShadowHost(el: Element): HTMLElement | null {
+    if (el.parentElement) return el.parentElement;
+    const root = el.getRootNode();
+    if (root instanceof ShadowRoot && root.host instanceof HTMLElement) {
+      return root.host;
+    }
+    return null;
+  }
+
   function findComposerContainer(promptBox: HTMLElement): HTMLElement {
     let curr: HTMLElement | null = promptBox;
     let firstWithOneBtn: HTMLElement | null = null;
-    for (let depth = 0; depth < 6 && curr?.parentElement; depth++) {
-      curr = curr.parentElement;
-      if (curr === document.body || curr === document.documentElement) break;
+    for (let depth = 0; depth < 12; depth++) {
+      curr = getParentOrShadowHost(curr);
+      if (!curr || curr === document.body || curr === document.documentElement) break;
       const rect = curr.getBoundingClientRect();
-      if (rect.height <= 0 || rect.height > window.innerHeight * 0.9 || rect.width > 950) {
+      if (rect.height <= 0 || rect.width > 1000) {
         continue;
       }
-      const visibleBtns = Array.from(curr.querySelectorAll('button')).filter((btn) =>
+      const visibleBtns = queryAllDeep(curr, 'button, [role="button"]').filter((btn) =>
         isElementVisible(btn)
       );
       if (visibleBtns.length >= 2) {
@@ -277,14 +314,51 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     return firstWithOneBtn || promptBox.parentElement || document.body;
   }
 
+  function findSubmitButtonByGeometry(promptBox: HTMLElement): HTMLElement | null {
+    const promptRect = promptBox.getBoundingClientRect();
+    const candidates = queryAllDeep(document, 'button, [role="button"]').filter((el) => {
+      if (el === promptBox || el.contains(promptBox)) return false;
+      if (!isElementVisible(el) || isElementDisabled(el) || isNonSubmitComposerButton(el)) {
+        return false;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 20 || rect.width > 140 || rect.height < 20 || rect.height > 80) {
+        return false;
+      }
+      const inHorizontalColumn =
+        rect.left >= promptRect.left - 60 && rect.right <= promptRect.right + 120;
+      const inFooterBand =
+        rect.top >= promptRect.bottom - 56 && rect.top <= promptRect.bottom + 200;
+      return inHorizontalColumn && inFooterBand;
+    });
+
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => {
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      const rowDiff = Math.round(rb.bottom / 24) - Math.round(ra.bottom / 24);
+      if (rowDiff !== 0) return rowDiff;
+      return rb.right - ra.right;
+    });
+    return candidates[0] as HTMLElement;
+  }
+
   async function findSubmitButton(
     promptBox: HTMLElement,
     selectors: string[]
   ): Promise<HTMLElement | null> {
+    // Priority 1: Geometric search directly below/at bottom-right of promptBox (across Shadow DOM & role="button")
+    const deadline = Date.now() + 1200;
+    while (Date.now() < deadline) {
+      const geoMatch = findSubmitButtonByGeometry(promptBox);
+      if (geoMatch) return geoMatch;
+      await sleep(150);
+    }
+
+    // Priority 2: Container-scoped selector or action button search
     const container = findComposerContainer(promptBox);
     const promptRect = promptBox.getBoundingClientRect();
 
-    // First prefer any configured submit selector inside the composer container
     for (const sel of selectors) {
       const matches = querySelectorWithHasText(sel).filter(
         (el) =>
@@ -297,13 +371,16 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       }
     }
 
-    // Next pick bottom-most, right-most action button inside the composer
-    const composerButtons = Array.from(container.querySelectorAll('button')).filter(
-      (btn) => isElementVisible(btn) && !isNonSubmitComposerButton(btn)
+    const composerButtons = queryAllDeep(container, 'button, [role="button"]').filter(
+      (btn) =>
+        btn !== promptBox &&
+        !btn.contains(promptBox) &&
+        isElementVisible(btn) &&
+        !isNonSubmitComposerButton(btn)
     );
     if (composerButtons.length > 0) {
       const bottomRowButtons = composerButtons.filter(
-        (btn) => btn.getBoundingClientRect().top >= promptRect.bottom - 48
+        (btn) => btn.getBoundingClientRect().top >= promptRect.bottom - 56
       );
       const pool = bottomRowButtons.length > 0 ? bottomRowButtons : composerButtons;
       pool.sort((a, b) => {
@@ -316,8 +393,8 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       return pool[0] as HTMLElement;
     }
 
-    // Last fallback: global selector search rejecting non-submit buttons and long suggestion cards
-    const matched = await findFirstVisible(selectors, 800);
+    // Priority 3: Global selector search rejecting non-submit buttons and long suggestion cards
+    const matched = await findFirstVisible(selectors, 600);
     if (matched && !isNonSubmitComposerButton(matched)) {
       const textLen = (matched.innerText || matched.textContent || '').trim().length;
       if (textLen <= 20) return matched;
@@ -406,10 +483,41 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
 
   function clickButtonFully(btn: HTMLElement): void {
     try {
-      btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
-      btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-      btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
-      btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+      btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } catch {
+      // Ignore
+    }
+    const rect = btn.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+
+    try {
+      const pointerInit: PointerEventInit = {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        view: window,
+        clientX: cx,
+        clientY: cy,
+        button: 0,
+        buttons: 1,
+        isPrimary: true,
+      };
+      const mouseInit: MouseEventInit = {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        view: window,
+        clientX: cx,
+        clientY: cy,
+        button: 0,
+        buttons: 1,
+      };
+      btn.focus();
+      btn.dispatchEvent(new PointerEvent('pointerdown', pointerInit));
+      btn.dispatchEvent(new MouseEvent('mousedown', mouseInit));
+      btn.dispatchEvent(new PointerEvent('pointerup', pointerInit));
+      btn.dispatchEvent(new MouseEvent('mouseup', mouseInit));
     } catch {
       // Fallback to native click only
     }
@@ -426,6 +534,7 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       ctrlKey,
       bubbles: true,
       cancelable: true,
+      composed: true,
     };
     el.dispatchEvent(new KeyboardEvent('keydown', eventInit));
     el.dispatchEvent(new KeyboardEvent('keypress', eventInit));
@@ -437,6 +546,17 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     return getPromptValue(promptBox).trim().length === 0;
   }
 
+  function describeSubmitTarget(btn: HTMLElement): string {
+    const tag = btn.tagName.toLowerCase();
+    const role = btn.getAttribute('role') || '';
+    const aria = btn.getAttribute('aria-label') || '';
+    const text = (btn.innerText || btn.textContent || '').trim().slice(0, 20);
+    const rect = btn.getBoundingClientRect();
+    return `${tag}${role ? `[role=${role}]` : ''}${aria ? `[aria="${aria}"]` : ''}${
+      text ? `("${text}")` : ''
+    } @(${Math.round(rect.left)},${Math.round(rect.top)})`;
+  }
+
   async function submitPrompt(
     promptBox: HTMLElement,
     selectors: SelectorConfig,
@@ -446,15 +566,18 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     const genBtn = await findSubmitButton(promptBox, selectors.generateButton);
     if (genBtn) {
       const waitEnableUntil = Date.now() + 1500;
-      while (
-        (genBtn.hasAttribute('disabled') || genBtn.getAttribute('aria-disabled') === 'true') &&
-        Date.now() < waitEnableUntil
-      ) {
+      while (isElementDisabled(genBtn) && Date.now() < waitEnableUntil) {
         await sleep(150);
       }
-      if (!genBtn.hasAttribute('disabled') && genBtn.getAttribute('aria-disabled') !== 'true') {
+      if (!isElementDisabled(genBtn)) {
+        const desc = describeSubmitTarget(genBtn);
+        postEvent({
+          type: 'LOG',
+          level: 'info',
+          message: `[Flow Tab] Bấm nút gửi: ${desc}`,
+        });
         clickButtonFully(genBtn);
-        await sleep(450);
+        await sleep(550);
         if (isPromptCleared(promptBox)) {
           postEvent({
             type: 'LOG',
@@ -465,6 +588,27 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
                 : '[Flow Tab] Đã gửi lệnh tạo video, đang đợi Flow render...',
           });
           return;
+        }
+
+        const rect = genBtn.getBoundingClientRect();
+        const hitEl = document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2
+        ) as HTMLElement | null;
+        if (hitEl && hitEl !== genBtn) {
+          clickButtonFully(hitEl);
+          await sleep(400);
+          if (isPromptCleared(promptBox)) {
+            postEvent({
+              type: 'LOG',
+              level: 'info',
+              message:
+                kind === 'image'
+                  ? '[Flow Tab] Đã gửi lệnh tạo ảnh lên Flow...'
+                  : '[Flow Tab] Đã gửi lệnh tạo video, đang đợi Flow render...',
+            });
+            return;
+          }
         }
       }
     }
@@ -490,11 +634,7 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
 
     dispatchEnter(promptBox, true);
     const retryBtn = await findSubmitButton(promptBox, selectors.generateButton);
-    if (
-      retryBtn &&
-      !retryBtn.hasAttribute('disabled') &&
-      retryBtn.getAttribute('aria-disabled') !== 'true'
-    ) {
+    if (retryBtn && !isElementDisabled(retryBtn)) {
       clickButtonFully(retryBtn);
     }
     postEvent({
@@ -804,11 +944,12 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
 
   function collectDomSnapshot(): InspectDomResponse {
     const items: DomElementSnapshot[] = [];
-    const nodes = document.querySelectorAll(
+    const nodes = queryAllDeep(
+      document,
       'button, a, textarea, input, [role="button"], [role="tab"], [role="textbox"], [contenteditable="true"]'
     );
 
-    for (const el of Array.from(nodes)) {
+    for (const el of nodes) {
       const tag = el.tagName.toLowerCase();
       const isFile = tag === 'input' && (el as HTMLInputElement).type === 'file';
       if (!isFile && !isElementVisible(el)) continue;

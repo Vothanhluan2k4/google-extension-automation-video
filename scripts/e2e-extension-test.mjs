@@ -288,14 +288,18 @@ async function main() {
           <button id="chip-variants" type="button">Tạo một vài phiên bản của một hình ảnh</button>
           <button id="chip-board" type="button">Tạo bản vẽ ý tưởng</button>
         </div>
+        <div id="feedback-bar">
+          <button id="btn-thumb-up" type="button" aria-label="Tốt">👍</button>
+          <button id="btn-thumb-down" type="button" aria-label="Không tốt">👎</button>
+        </div>
         <div id="composer" style="width:360px;height:480px;position:relative;display:flex;flex-direction:column;justify-content:space-between;">
-          <div style="position:relative;flex:1;">
+          <div><div><div><div><div><div><div><div>
             <textarea id="flow-prompt" placeholder="Bạn muốn tạo gì?" style="width:100%;height:380px;"></textarea>
-            <button id="btn-clear" type="button" style="position:absolute;top:8px;right:8px;">×</button>
-          </div>
+          </div></div></div></div></div></div></div></div>
+          <button id="btn-clear" type="button" style="position:absolute;top:8px;right:8px;width:28px;height:28px;">×</button>
           <div id="composer-footer" style="display:flex;justify-content:space-between;align-items:center;">
-            <button id="btn-attach" type="button">+</button>
-            <button id="btn-send" type="button">→</button>
+            <button id="btn-attach" type="button" style="width:32px;height:32px;">+</button>
+            <div id="btn-send" role="button" tabindex="0" style="width:36px;height:36px;display:flex;align-items:center;justify-content:center;">→</div>
           </div>
         </div>
         <div class="grecaptcha-badge">
@@ -309,6 +313,7 @@ async function main() {
     await mockFlowPage.evaluate(() => {
       window.__chipClicks = 0;
       window.__clearClicks = 0;
+      window.__feedbackClicks = 0;
       window.__sendClicks = 0;
       window.__sentPrompt = '';
       document.getElementById('chip-variants').addEventListener('click', () => {
@@ -319,6 +324,12 @@ async function main() {
       });
       document.getElementById('btn-clear').addEventListener('click', () => {
         window.__clearClicks++;
+      });
+      document.getElementById('btn-thumb-up').addEventListener('click', () => {
+        window.__feedbackClicks++;
+      });
+      document.getElementById('btn-thumb-down').addEventListener('click', () => {
+        window.__feedbackClicks++;
       });
       document.getElementById('btn-send').addEventListener('click', () => {
         window.__sendClicks++;
@@ -358,7 +369,7 @@ async function main() {
     );
     assert.equal(loadedFlag, true, 'content.js did not set __FLOW_STUDIO_CONTENT_LOADED__');
 
-    // Run RUN_IMAGE through the registered port handler on a tall 480px composer with top-right x button
+    // Run RUN_IMAGE through the registered port handler on a deeply nested 480px composer with div[role="button"]
     const runImageRes = await mockFlowPage.evaluate(async () => {
       return await new Promise((resolve) => {
         const port = {
@@ -375,6 +386,7 @@ async function main() {
                 finalEvent: ev,
                 chipClicks: window.__chipClicks,
                 clearClicks: window.__clearClicks,
+                feedbackClicks: window.__feedbackClicks,
                 sendClicks: window.__sendClicks,
                 promptValue: window.__sentPrompt,
               });
@@ -414,7 +426,8 @@ async function main() {
     assert.equal(runImageRes.finalEvent.type, 'DONE', `Expected DONE, got ${JSON.stringify(runImageRes.finalEvent)}`);
     assert.equal(runImageRes.chipClicks, 0, 'Starter suggestion chips must NEVER be clicked');
     assert.equal(runImageRes.clearClicks, 0, 'Top-right x clear button must NEVER be clicked');
-    assert.equal(runImageRes.sendClicks, 1, 'Composer -> send button must be clicked once even when height > 320px');
+    assert.equal(runImageRes.feedbackClicks, 0, 'Feedback buttons above composer must NEVER be clicked');
+    assert.equal(runImageRes.sendClicks, 1, 'Composer -> role=button send must be clicked once even across 8 nesting levels');
     assert.ok(
       runImageRes.promptValue.includes('without asking follow-up questions'),
       'Expected direct zero-question prompt framing'

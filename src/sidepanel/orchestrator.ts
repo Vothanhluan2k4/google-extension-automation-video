@@ -42,18 +42,49 @@ function combinePrompt(stylePrompt: string, scenePrompt: string): string {
   return p || s;
 }
 
+const EMPTY_FLOW_TAB: FlowTabInfo = {
+  found: false,
+  tabId: null,
+  url: null,
+  title: null,
+  needsLogin: false,
+};
+
 export async function queryFlowTab(): Promise<FlowTabInfo> {
-  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
-    return { found: false, tabId: null, url: null, title: null, needsLogin: false };
+  if (
+    typeof chrome === 'undefined' ||
+    !chrome.runtime?.id ||
+    !chrome.runtime?.sendMessage
+  ) {
+    return EMPTY_FLOW_TAB;
   }
-  return chrome.runtime.sendMessage({ type: 'BG_GET_FLOW_TAB' });
+  try {
+    const res = (await chrome.runtime.sendMessage({
+      type: 'BG_GET_FLOW_TAB',
+    })) as FlowTabInfo | undefined;
+    return res ?? EMPTY_FLOW_TAB;
+  } catch {
+    return EMPTY_FLOW_TAB;
+  }
 }
 
 export async function openOrFocusFlowTab(flowUrl?: string): Promise<FlowTabInfo> {
-  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
-    return { found: false, tabId: null, url: null, title: null, needsLogin: false };
+  if (
+    typeof chrome === 'undefined' ||
+    !chrome.runtime?.id ||
+    !chrome.runtime?.sendMessage
+  ) {
+    return EMPTY_FLOW_TAB;
   }
-  return chrome.runtime.sendMessage({ type: 'BG_OPEN_OR_FOCUS_FLOW', flowUrl });
+  try {
+    const res = (await chrome.runtime.sendMessage({
+      type: 'BG_OPEN_OR_FOCUS_FLOW',
+      flowUrl,
+    })) as FlowTabInfo | undefined;
+    return res ?? EMPTY_FLOW_TAB;
+  } catch {
+    return EMPTY_FLOW_TAB;
+  }
 }
 
 async function runOnFlowTab(
@@ -77,10 +108,18 @@ async function runOnFlowTab(
     );
   }
 
-  const ensureRes = (await chrome.runtime.sendMessage({
-    type: 'BG_ENSURE_CONTENT_SCRIPT',
-    tabId: tabInfo.tabId,
-  })) as { ok: boolean; error?: string };
+  let ensureRes: { ok: boolean; error?: string } | undefined;
+  try {
+    ensureRes = (await chrome.runtime.sendMessage({
+      type: 'BG_ENSURE_CONTENT_SCRIPT',
+      tabId: tabInfo.tabId,
+    })) as { ok: boolean; error?: string } | undefined;
+  } catch (err) {
+    throw new PauseRequestedError(
+      `Không kết nối được service worker (${err instanceof Error ? err.message : String(err)}). Hãy tải lại extension rồi bấm Tiếp tục.`
+    );
+  }
+
   if (!ensureRes?.ok) {
     throw new PauseRequestedError(
       `Chưa kết nối được với tab Flow (${ensureRes?.error || 'content script'}). Hãy tải lại tab Flow rồi bấm Tiếp tục.`
@@ -88,7 +127,18 @@ async function runOnFlowTab(
   }
 
   return new Promise<Blob>((resolve, reject) => {
-    const port = chrome.tabs.connect(tabInfo.tabId!, { name: 'flow-automation' });
+    let port: chrome.runtime.Port;
+    try {
+      port = chrome.tabs.connect(tabInfo.tabId!, { name: 'flow-automation' });
+    } catch (err) {
+      reject(
+        new PauseRequestedError(
+          `Không thể mở kênh tới tab Flow (${err instanceof Error ? err.message : String(err)}). Hãy F5 tab Flow rồi bấm Tiếp tục.`
+        )
+      );
+      return;
+    }
+
     let settled = false;
 
     const cleanup = () => {
@@ -100,8 +150,13 @@ async function runOnFlowTab(
     };
 
     port.onDisconnect.addListener(() => {
+      const lastErr =
+        typeof chrome !== 'undefined' ? chrome.runtime?.lastError?.message : undefined;
       if (!settled) {
         settled = true;
+        if (lastErr) {
+          onLog('warn', `Ngắt kết nối tab Flow: ${lastErr}`);
+        }
         reject(
           new PauseRequestedError(
             'Mất kết nối với tab Google Flow (có thể tab đã tải lại hoặc đóng). Kiểm tra lại tab Flow rồi bấm Tiếp tục.'
@@ -132,7 +187,19 @@ async function runOnFlowTab(
       }
     });
 
-    port.postMessage(request);
+    try {
+      port.postMessage(request);
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(
+          new PauseRequestedError(
+            `Không gửi được lệnh sang tab Flow (${err instanceof Error ? err.message : String(err)}). Hãy F5 tab Flow rồi bấm Tiếp tục.`
+          )
+        );
+      }
+    }
   });
 }
 

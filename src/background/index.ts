@@ -128,12 +128,32 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || typeof msg.type !== 'string') return false;
 
   if (msg.type === 'BG_GET_FLOW_TAB') {
-    void findFlowTab().then(sendResponse);
+    void findFlowTab()
+      .then(sendResponse)
+      .catch(() =>
+        sendResponse({
+          found: false,
+          tabId: null,
+          url: null,
+          title: null,
+          needsLogin: false,
+        })
+      );
     return true;
   }
 
   if (msg.type === 'BG_OPEN_OR_FOCUS_FLOW') {
-    void openOrFocusFlowTab(msg.flowUrl).then(sendResponse);
+    void openOrFocusFlowTab(msg.flowUrl)
+      .then(sendResponse)
+      .catch(() =>
+        sendResponse({
+          found: false,
+          tabId: null,
+          url: null,
+          title: null,
+          needsLogin: false,
+        })
+      );
     return true;
   }
 
