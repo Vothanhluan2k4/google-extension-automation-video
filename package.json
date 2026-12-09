@@ -1,0 +1,33 @@
+{
+  "name": "flow-video-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local Web UI + Playwright Browser Automation + FFmpeg Video Assembly for Google Flow",
+  "scripts": {
+    "dev:server": "tsx watch server/index.ts",
+    "dev:web": "npm --prefix web run dev",
+    "dev": "concurrently \"npm run dev:server\" \"npm run dev:web\"",
+    "build:web": "npm --prefix web run build",
+    "typecheck:server": "tsc -p tsconfig.server.json --noEmit",
+    "build": "npm run typecheck:server && npm run build:web",
+    "start": "tsx server/index.ts",
+    "test:e2e-mock": "tsx scripts/e2e-mock-test.ts"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "multer": "^2.0.0",
+    "playwright-core": "^1.51.1",
+    "uuid": "^11.1.0"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.1",
+    "@types/multer": "^1.4.12",
+    "@types/node": "^22.13.10",
+    "@types/uuid": "^10.0.0",
+    "concurrently": "^9.1.2",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/components/pipelinedock.tsx","./src/components/projectsidebar.tsx","./src/components/scenecard.tsx","./src/components/settingsmodal.tsx","./src/components/topbar.tsx"],"version":"5.8.3"}
