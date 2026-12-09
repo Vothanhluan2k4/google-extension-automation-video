@@ -1,48 +1,37 @@
-# FlowStudio — Tự động hóa tạo ảnh & ghép video với Google Flow
+# FlowStudio — Chrome Extension Tự động hóa Video trên Google Flow
 
-Ứng dụng Web UI cục bộ + Playwright Browser Automation + FFmpeg Video Assembly dành cho **`https://flow.google.com/?pli=1`**.
+Tiện ích mở rộng **Google Chrome Extension (Manifest V3 — Side Panel)** giúp bạn tự động hóa tạo hàng loạt ảnh, tạo nhiều clip video và ghép thành một video hoàn chỉnh trực tiếp trên **`https://flow.google.com/?pli=1`** mà **không cần chạy backend server riêng**.
 
-## Yêu cầu hệ thống
-- Node.js v22+
-- Google Chrome đã cài trên máy
-- `ffmpeg` và `ffprobe` có trong `PATH`
+## Tính năng chính
+- **Chạy ngay trong Chrome Side Panel** song song với tab `flow.google.com` đang đăng nhập sẵn tài khoản Google của bạn.
+- **Tách kịch bản hàng loạt:** dán kịch bản (`Cảnh 1:...`, `Thoại:...`), JSON hoặc CSV để chia thành danh sách nhiều scene 8–10s.
+- **Quy trình Review Gate 3 bước:**
+  1. **Tạo hàng loạt Ảnh:** tạo keyframe trước cho toàn bộ scene, xem và chỉnh/upload lại từng ảnh nếu chưa ưng.
+  2. **Tạo hàng loạt Video:** hỗ trợ chế độ **Nối frame cuối cảnh trước (`chain_last_frame`)** — tự động cắt frame cuối của clip trước đẩy sang làm ảnh đầu cho clip sau để tạo video dài liền mạch vượt giới hạn 10s.
+  3. **Ghép Video hoàn chỉnh:** ghép toàn bộ clip + chuyển cảnh (`cut`, `fade`, `dissolve`) + nhạc nền BGM + phụ đề trực tiếp trên trình duyệt và tải xuống máy.
+- **Lưu trữ cục bộ bằng IndexedDB** & **Tạm dừng/Tiếp tục an toàn:** nếu tab Flow yêu cầu đăng nhập hoặc xác minh bảo mật, extension tự tạm dừng để bạn thao tác trên trang rồi bấm **Tiếp tục (Resume)**.
+- **Quét DOM Flow trực tiếp (`Settings → Quét DOM`):** giúp kiểm tra và cập nhật `selectors` ngay trong extension khi Google Flow đổi giao diện.
 
-## Cài đặt & Khởi chạy
+---
 
-1. Mở terminal tại `D:\MY_PROJECT\google-extension-automation-video`:
+## Cách Build & Cài đặt vào Chrome
+
+1. Cài đặt dependencies và build extension ra thư mục `dist/`:
    ```powershell
    npm install
-   npm --prefix web install
-   ```
-2. Chạy ở chế độ phát triển (Backend `:4100` + Web UI `:5173`):
-   ```powershell
-   npm run dev
-   ```
-   Sau đó mở trình duyệt vào: `http://localhost:5173`
-
-   Hoặc build bản hoàn chỉnh và chạy trên 1 cổng duy nhất (`http://localhost:4100`):
-   ```powershell
    npm run build
-   npm start
    ```
+2. Mở Google Chrome và truy cập **`chrome://extensions`**.
+3. Bật **Chế độ dành cho nhà phát triển (Developer mode)** ở góc trên bên phải.
+4. Bấm **Tải tiện ích đã giải nén (Load unpacked)** và chọn thư mục:
+   ```text
+   D:\MY_PROJECT\google-extension-automation-video\dist
+   ```
+5. Ghim biểu tượng **FlowStudio** trên thanh công cụ Chrome và bấm vào biểu tượng để mở **Side Panel**.
 
-## Quy trình sử dụng với Google Flow (`flow.google.com`)
-
-1. Bấm nút **Mở Chrome Flow** trên thanh TopBar để mở cửa sổ Chrome với profile riêng (`data/chrome-profile/`).
-2. Đăng nhập tài khoản Google của bạn 1 lần (lần sau tool sẽ tự nhớ phiên đăng nhập).
-3. Ở cột bên trái, cấu hình **Tỉ lệ (16:9 / 9:16)**, **Style Bible**, **Ảnh tham chiếu nhân vật**, **Nhạc nền BGM**, và dán kịch bản vào mục **Nhập kịch bản chia nhiều Scene** → bấm **Chia thành các Scene**.
-4. Chạy theo quy trình **Review Gate 3 bước**:
-   - **Bước 1 — Tạo hàng loạt Ảnh:** sinh ảnh keyframe cho từng scene. Bạn xem trước ngay trên UI và bấm **Tạo lại ảnh** hoặc upload ảnh riêng nếu cần chỉnh.
-   - **Bước 2 — Tạo hàng loạt Video:** tự động đẩy prompt + ảnh frame vào Flow để tạo từng clip 8–10s. Với các scene chọn chế độ **Nối frame cuối cảnh trước**, tool tự dùng FFmpeg cắt frame cuối của clip trước đẩy sang cảnh sau.
-   - **Bước 3 — Ghép Video hoàn chỉnh:** FFmpeg chuẩn hóa độ phân giải/FPS, ghép toàn bộ clip + chuyển cảnh (`cut`/`fade`/`dissolve`) + trộn nhạc nền + burn-in phụ đề `.srt` thành file `final_video.mp4`.
-
-## Kiểm tra & chỉnh sửa Selector khi Google Flow đổi giao diện
-
-- Bấm biểu tượng **Cài đặt (⚙️)** trên TopBar → **Quét DOM Flow hiện tại** để chụp màn hình và xem toàn bộ `button`, `textarea`, `input` đang hiển thị trên `flow.google.com`.
-- Cập nhật trực tiếp file `data/selectors.config.json` ngay trong giao diện Settings mà không cần sửa code.
-
-## Chạy kiểm thử E2E Offline (Mock Simulator + FFmpeg)
+## Kiểm thử E2E Extension trên Chrome thật
 
 ```powershell
-npm run test:e2e-mock
+npm run test:e2e
 ```
+Lệnh này sẽ tự khởi chạy Chrome với `--load-extension=dist`, mở Side Panel, chạy giả lập tạo ảnh -> nối frame -> tạo video -> ghép video hoàn chỉnh và kiểm tra `content.js`.

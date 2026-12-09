@@ -1,0 +1,660 @@
+import {
+  assembleVideoBlob,
+  blobToDataUrl,
+  dataUrlToBlob,
+  extractLastFrameBlob,
+  generateMockImageBlob,
+  generateMockVideoBlob,
+} from '../shared/media-engine';
+import {
+  getMediaBlob,
+  getProject,
+  getScene,
+  listScenes,
+  loadSelectors,
+  loadSettings,
+  newId,
+  saveMediaBlob,
+  updateProject,
+  updateScene,
+} from '../shared/storage-db';
+import type {
+  FlowTabInfo,
+  LogEntry,
+  PortEvent,
+  PortRequest,
+  Project,
+  RunStatusSnapshot,
+  Scene,
+} from '../shared/types';
+
+class PauseRequestedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PauseRequestedError';
+  }
+}
+
+function combinePrompt(stylePrompt: string, scenePrompt: string): string {
+  const s = stylePrompt.trim();
+  const p = scenePrompt.trim();
+  if (s && p) return `${s}. ${p}`;
+  return p || s;
+}
+
+export async function queryFlowTab(): Promise<FlowTabInfo> {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+    return { found: false, tabId: null, url: null, title: null, needsLogin: false };
+  }
+  return chrome.runtime.sendMessage({ type: 'BG_GET_FLOW_TAB' });
+}
+
+export async function openOrFocusFlowTab(flowUrl?: string): Promise<FlowTabInfo> {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+    return { found: false, tabId: null, url: null, title: null, needsLogin: false };
+  }
+  return chrome.runtime.sendMessage({ type: 'BG_OPEN_OR_FOCUS_FLOW', flowUrl });
+}
+
+async function runOnFlowTab(
+  request: PortRequest,
+  onLog: (level: LogEntry['level'], msg: string) => void
+): Promise<Blob> {
+  const selectors = await loadSelectors();
+  let tabInfo = await queryFlowTab();
+  if (!tabInfo.found || tabInfo.tabId === null) {
+    onLog('info', 'Chưa thấy tab Flow, đang tự mở https://flow.google.com/?pli=1 ...');
+    tabInfo = await openOrFocusFlowTab(selectors.flowUrl);
+  }
+  if (!tabInfo.found || tabInfo.tabId === null) {
+    throw new PauseRequestedError(
+      'Không mở được tab Google Flow. Hãy bấm nút "Mở Flow" trên thanh trên cùng rồi bấm Tiếp tục.'
+    );
+  }
+  if (tabInfo.needsLogin) {
+    throw new PauseRequestedError(
+      'Tab Flow đang yêu cầu đăng nhập tài khoản Google. Hãy đăng nhập xong rồi bấm Tiếp tục (Resume).'
+    );
+  }
+
+  const ensureRes = (await chrome.runtime.sendMessage({
+    type: 'BG_ENSURE_CONTENT_SCRIPT',
+    tabId: tabInfo.tabId,
+  })) as { ok: boolean; error?: string };
+  if (!ensureRes?.ok) {
+    throw new PauseRequestedError(
+      `Chưa kết nối được với tab Flow (${ensureRes?.error || 'content script'}). Hãy tải lại tab Flow rồi bấm Tiếp tục.`
+    );
+  }
+
+  return new Promise<Blob>((resolve, reject) => {
+    const port = chrome.tabs.connect(tabInfo.tabId!, { name: 'flow-automation' });
+    let settled = false;
+
+    const cleanup = () => {
+      try {
+        port.disconnect();
+      } catch {
+        // Ignore
+      }
+    };
+
+    port.onDisconnect.addListener(() => {
+      if (!settled) {
+        settled = true;
+        reject(
+          new PauseRequestedError(
+            'Mất kết nối với tab Google Flow (có thể tab đã tải lại hoặc đóng). Kiểm tra lại tab Flow rồi bấm Tiếp tục.'
+          )
+        );
+      }
+    });
+
+    port.onMessage.addListener((ev: PortEvent) => {
+      if (ev.type === 'LOG') {
+        onLog(ev.level, ev.message);
+        return;
+      }
+      if ('requestId' in ev && ev.requestId !== request.requestId) return;
+
+      if (ev.type === 'DONE') {
+        settled = true;
+        cleanup();
+        void dataUrlToBlob(ev.dataUrl).then(resolve, reject);
+      } else if (ev.type === 'PAUSE_FOR_USER') {
+        settled = true;
+        cleanup();
+        reject(new PauseRequestedError(ev.reason));
+      } else if (ev.type === 'ERROR') {
+        settled = true;
+        cleanup();
+        reject(new Error(ev.message));
+      }
+    });
+
+    port.postMessage(request);
+  });
+}
+
+export interface OrchestratorCallbacks {
+  onStatus: (status: RunStatusSnapshot) => void;
+  onLog: (entry: LogEntry) => void;
+  onSceneChanged: (scene: Scene) => void;
+  onProjectChanged: (project: Project) => void;
+}
+
+export class ExtensionOrchestrator {
+  private status: RunStatusSnapshot = {
+    phase: 'IDLE',
+    activeProjectId: null,
+    activeSceneId: null,
+    resumePhase: null,
+    pauseReason: null,
+    progress: null,
+  };
+
+  private pauseRequested = false;
+  private cancelRequested = false;
+  private callbacks: OrchestratorCallbacks;
+
+  constructor(callbacks: OrchestratorCallbacks) {
+    this.callbacks = callbacks;
+  }
+
+  getStatus(): RunStatusSnapshot {
+    return { ...this.status };
+  }
+
+  private setStatus(patch: Partial<RunStatusSnapshot>): void {
+    this.status = { ...this.status, ...patch };
+    this.callbacks.onStatus({ ...this.status });
+  }
+
+  private log(level: LogEntry['level'], message: string): void {
+    this.callbacks.onLog({
+      id: newId(),
+      timestamp: new Date().toISOString(),
+      level,
+      message,
+    });
+  }
+
+  requestPause(): void {
+    if (
+      this.status.phase === 'RUNNING_IMAGES' ||
+      this.status.phase === 'RUNNING_VIDEOS'
+    ) {
+      this.pauseRequested = true;
+      this.log('warn', 'Sẽ tạm dừng sau khi hoàn tất cảnh hiện tại...');
+    }
+  }
+
+  cancel(): void {
+    if (this.status.phase === 'PAUSED_FOR_USER') {
+      this.setStatus({
+        phase: 'IDLE',
+        activeProjectId: null,
+        activeSceneId: null,
+        resumePhase: null,
+        pauseReason: null,
+        progress: null,
+      });
+      this.log('info', 'Đã hủy trạng thái tạm dừng.');
+      return;
+    }
+    if (this.status.phase !== 'IDLE') {
+      this.cancelRequested = true;
+      this.log('warn', 'Đang dừng tác vụ...');
+    }
+  }
+
+  async resume(): Promise<void> {
+    if (this.status.phase !== 'PAUSED_FOR_USER') return;
+    const projectId = this.status.activeProjectId;
+    const resumePhase = this.status.resumePhase;
+    if (!projectId || !resumePhase) return;
+
+    this.setStatus({ phase: 'IDLE', pauseReason: null });
+    if (resumePhase === 'images') {
+      await this.runImages(projectId);
+    } else {
+      await this.runVideos(projectId);
+    }
+  }
+
+  async runImages(projectId: string, sceneIds?: string[]): Promise<void> {
+    if (
+      this.status.phase === 'RUNNING_IMAGES' ||
+      this.status.phase === 'RUNNING_VIDEOS' ||
+      this.status.phase === 'ASSEMBLING'
+    ) {
+      throw new Error('Đang có tiến trình chạy, hãy đợi xong hoặc tạm dừng.');
+    }
+
+    const project = await getProject(projectId);
+    if (!project) throw new Error('Không tìm thấy dự án.');
+
+    this.pauseRequested = false;
+    this.cancelRequested = false;
+
+    const allScenes = await listScenes(projectId);
+    const targetSet = sceneIds ? new Set(sceneIds) : null;
+    const queue = allScenes.filter((s, idx) => {
+      if (targetSet) return targetSet.has(s.id);
+      if (s.mode === 'text_to_video') return false;
+      if (s.mode === 'chain_last_frame' && idx > 0) return false;
+      return !s.imageMediaId || s.status === 'PENDING' || s.status === 'FAILED';
+    });
+
+    if (queue.length === 0) {
+      this.log('info', 'Tất cả ảnh keyframe cần thiết đã sẵn sàng.');
+      return;
+    }
+
+    this.setStatus({
+      phase: 'RUNNING_IMAGES',
+      activeProjectId: projectId,
+      activeSceneId: null,
+      resumePhase: 'images',
+      pauseReason: null,
+      progress: { completed: 0, total: queue.length, currentLabel: 'Bắt đầu tạo ảnh' },
+    });
+
+    const settings = await loadSettings();
+    const selectors = await loadSelectors();
+
+    const refDataUrls: Array<{ dataUrl: string; filename: string }> = [];
+    if (project.provider === 'flow-tab') {
+      for (const mId of project.referenceMediaIds.slice(0, 3)) {
+        const media = await getMediaBlob(mId);
+        if (media) {
+          refDataUrls.push({
+            dataUrl: await blobToDataUrl(media.blob),
+            filename: media.filename,
+          });
+        }
+      }
+    }
+
+    let completed = 0;
+    for (const scene of queue) {
+      if (this.cancelRequested) {
+        this.log('warn', 'Đã dừng tạo ảnh.');
+        this.setStatus({ phase: 'IDLE', activeProjectId: null, activeSceneId: null, progress: null });
+        return;
+      }
+      if (this.pauseRequested) {
+        this.setStatus({
+          phase: 'PAUSED_FOR_USER',
+          activeSceneId: scene.id,
+          resumePhase: 'images',
+          pauseReason: 'Đã tạm dừng theo yêu cầu của bạn.',
+        });
+        return;
+      }
+
+      this.setStatus({
+        activeSceneId: scene.id,
+        progress: {
+          completed,
+          total: queue.length,
+          currentLabel: `Đang tạo ảnh: ${scene.title}`,
+        },
+      });
+
+      const genState = (await updateScene(scene.id, {
+        status: 'IMAGE_GENERATING',
+        errorMessage: null,
+      }))!;
+      this.callbacks.onSceneChanged(genState);
+
+      try {
+        const prompt = combinePrompt(
+          project.stylePrompt,
+          scene.imagePrompt || scene.videoPrompt
+        );
+        const startBlob =
+          project.provider === 'mock-local'
+            ? await generateMockImageBlob(prompt, scene.id, project.aspectRatio)
+            : await runOnFlowTab(
+                {
+                  type: 'RUN_IMAGE',
+                  requestId: newId(),
+                  prompt,
+                  aspectRatio: project.aspectRatio,
+                  referenceDataUrls: refDataUrls,
+                  selectors,
+                  timeoutMs: settings.imageTimeoutMs,
+                },
+                (lvl, msg) => this.log(lvl, msg)
+              );
+
+        const startMedia = await saveMediaBlob(startBlob, `scene_${scene.id}_start.png`);
+
+        let endMediaId = scene.endImageMediaId;
+        if (scene.mode === 'first_last_frame' && scene.endImagePrompt.trim()) {
+          const endPrompt = combinePrompt(project.stylePrompt, scene.endImagePrompt);
+          const endBlob =
+            project.provider === 'mock-local'
+              ? await generateMockImageBlob(endPrompt, scene.id + '_end', project.aspectRatio)
+              : await runOnFlowTab(
+                  {
+                    type: 'RUN_IMAGE',
+                    requestId: newId(),
+                    prompt: endPrompt,
+                    aspectRatio: project.aspectRatio,
+                    referenceDataUrls: refDataUrls,
+                    selectors,
+                    timeoutMs: settings.imageTimeoutMs,
+                  },
+                  (lvl, msg) => this.log(lvl, msg)
+                );
+          const savedEnd = await saveMediaBlob(endBlob, `scene_${scene.id}_end.png`);
+          endMediaId = savedEnd.id;
+        }
+
+        const ready = (await updateScene(scene.id, {
+          status: 'IMAGE_READY',
+          imageMediaId: startMedia.id,
+          endImageMediaId: endMediaId,
+          errorMessage: null,
+        }))!;
+        this.callbacks.onSceneChanged(ready);
+        completed++;
+        this.log('success', `Xong ảnh: ${scene.title}`);
+      } catch (err) {
+        if (err instanceof PauseRequestedError) {
+          const paused = (await updateScene(scene.id, {
+            status: 'PENDING',
+            errorMessage: err.message,
+          }))!;
+          this.callbacks.onSceneChanged(paused);
+          this.log('warn', err.message);
+          this.setStatus({
+            phase: 'PAUSED_FOR_USER',
+            activeSceneId: scene.id,
+            resumePhase: 'images',
+            pauseReason: err.message,
+          });
+          return;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        const failed = (await updateScene(scene.id, {
+          status: 'FAILED',
+          errorMessage: msg,
+          retryCount: scene.retryCount + 1,
+        }))!;
+        this.callbacks.onSceneChanged(failed);
+        this.log('error', `Lỗi ảnh "${scene.title}": ${msg}`);
+      }
+    }
+
+    this.setStatus({
+      phase: 'IDLE',
+      activeProjectId: null,
+      activeSceneId: null,
+      resumePhase: null,
+      progress: null,
+    });
+    this.log('success', `Hoàn tất tạo ảnh (${completed}/${queue.length}). Hãy duyệt ảnh trước khi bấm Tạo Video!`);
+  }
+
+  async runVideos(projectId: string, sceneIds?: string[]): Promise<void> {
+    if (
+      this.status.phase === 'RUNNING_IMAGES' ||
+      this.status.phase === 'RUNNING_VIDEOS' ||
+      this.status.phase === 'ASSEMBLING'
+    ) {
+      throw new Error('Đang có tiến trình chạy, hãy đợi xong hoặc tạm dừng.');
+    }
+
+    const project = await getProject(projectId);
+    if (!project) throw new Error('Không tìm thấy dự án.');
+
+    this.pauseRequested = false;
+    this.cancelRequested = false;
+
+    const allScenes = await listScenes(projectId);
+    const targetSet = sceneIds ? new Set(sceneIds) : null;
+    const queue = allScenes.filter((s) => {
+      if (targetSet) return targetSet.has(s.id);
+      return !s.videoMediaId || s.status !== 'VIDEO_READY';
+    });
+
+    if (queue.length === 0) {
+      this.log('info', 'Tất cả clip video đã sẵn sàng.');
+      return;
+    }
+
+    this.setStatus({
+      phase: 'RUNNING_VIDEOS',
+      activeProjectId: projectId,
+      activeSceneId: null,
+      resumePhase: 'videos',
+      pauseReason: null,
+      progress: { completed: 0, total: queue.length, currentLabel: 'Bắt đầu tạo video' },
+    });
+
+    const settings = await loadSettings();
+    const selectors = await loadSelectors();
+
+    const refDataUrls: Array<{ dataUrl: string; filename: string }> = [];
+    if (project.provider === 'flow-tab') {
+      for (const mId of project.referenceMediaIds.slice(0, 3)) {
+        const media = await getMediaBlob(mId);
+        if (media) {
+          refDataUrls.push({
+            dataUrl: await blobToDataUrl(media.blob),
+            filename: media.filename,
+          });
+        }
+      }
+    }
+
+    let completed = 0;
+    for (const scene of queue) {
+      if (this.cancelRequested) {
+        this.log('warn', 'Đã dừng tạo video.');
+        this.setStatus({ phase: 'IDLE', activeProjectId: null, activeSceneId: null, progress: null });
+        return;
+      }
+      if (this.pauseRequested) {
+        this.setStatus({
+          phase: 'PAUSED_FOR_USER',
+          activeSceneId: scene.id,
+          resumePhase: 'videos',
+          pauseReason: 'Đã tạm dừng theo yêu cầu của bạn.',
+        });
+        return;
+      }
+
+      const latestOrdered = await listScenes(projectId);
+      const currentIdx = latestOrdered.findIndex((s) => s.id === scene.id);
+      let startImageMediaId = scene.imageMediaId;
+
+      if (scene.mode === 'chain_last_frame' && currentIdx > 0) {
+        const prev = latestOrdered[currentIdx - 1];
+        const prevVideo = await getMediaBlob(prev.videoMediaId);
+        if (!prevVideo) {
+          const msg = `Chưa có video ở cảnh trước ("${prev.title}") để trích frame cuối.`;
+          const failed = (await updateScene(scene.id, { status: 'FAILED', errorMessage: msg }))!;
+          this.callbacks.onSceneChanged(failed);
+          this.log('error', msg);
+          continue;
+        }
+
+        this.log('info', `Đang trích frame cuối từ "${prev.title}" sang "${scene.title}"...`);
+        const extractedPng = await extractLastFrameBlob(prevVideo.blob);
+        const savedFrame = await saveMediaBlob(extractedPng, `scene_${scene.id}_chained.png`);
+        startImageMediaId = savedFrame.id;
+        const updatedWithFrame = (await updateScene(scene.id, {
+          imageMediaId: savedFrame.id,
+        }))!;
+        this.callbacks.onSceneChanged(updatedWithFrame);
+      }
+
+      this.setStatus({
+        activeSceneId: scene.id,
+        progress: {
+          completed,
+          total: queue.length,
+          currentLabel: `Đang tạo video: ${scene.title}`,
+        },
+      });
+
+      const genState = (await updateScene(scene.id, {
+        status: 'VIDEO_GENERATING',
+        errorMessage: null,
+      }))!;
+      this.callbacks.onSceneChanged(genState);
+
+      try {
+        const prompt = combinePrompt(
+          project.stylePrompt,
+          scene.videoPrompt || scene.imagePrompt
+        );
+        const startMedia = await getMediaBlob(startImageMediaId);
+        const endMedia = await getMediaBlob(scene.endImageMediaId);
+
+        let videoBlob: Blob;
+        let ext: 'mp4' | 'webm' = 'mp4';
+
+        if (project.provider === 'mock-local') {
+          const res = await generateMockVideoBlob({
+            prompt,
+            sceneId: scene.id,
+            aspectRatio: project.aspectRatio,
+            startFrameBlob: startMedia?.blob ?? null,
+          });
+          videoBlob = res.blob;
+          ext = res.ext;
+        } else {
+          videoBlob = await runOnFlowTab(
+            {
+              type: 'RUN_VIDEO',
+              requestId: newId(),
+              mode: scene.mode,
+              prompt,
+              aspectRatio: project.aspectRatio,
+              startFrameDataUrl: startMedia
+                ? {
+                    dataUrl: await blobToDataUrl(startMedia.blob),
+                    filename: startMedia.filename,
+                  }
+                : null,
+              endFrameDataUrl: endMedia
+                ? {
+                    dataUrl: await blobToDataUrl(endMedia.blob),
+                    filename: endMedia.filename,
+                  }
+                : null,
+              referenceDataUrls: refDataUrls,
+              selectors,
+              timeoutMs: settings.videoTimeoutMs,
+            },
+            (lvl, msg) => this.log(lvl, msg)
+          );
+          ext = videoBlob.type.includes('webm') ? 'webm' : 'mp4';
+        }
+
+        const savedVideo = await saveMediaBlob(
+          videoBlob,
+          `scene_${scene.id}.${ext}`
+        );
+        const ready = (await updateScene(scene.id, {
+          status: 'VIDEO_READY',
+          videoMediaId: savedVideo.id,
+          errorMessage: null,
+        }))!;
+        this.callbacks.onSceneChanged(ready);
+        completed++;
+        this.log('success', `Xong clip video: ${scene.title}`);
+      } catch (err) {
+        if (err instanceof PauseRequestedError) {
+          const paused = (await updateScene(scene.id, {
+            status: startImageMediaId ? 'IMAGE_READY' : 'PENDING',
+            errorMessage: err.message,
+          }))!;
+          this.callbacks.onSceneChanged(paused);
+          this.log('warn', err.message);
+          this.setStatus({
+            phase: 'PAUSED_FOR_USER',
+            activeSceneId: scene.id,
+            resumePhase: 'videos',
+            pauseReason: err.message,
+          });
+          return;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        const failed = (await updateScene(scene.id, {
+          status: 'FAILED',
+          errorMessage: msg,
+          retryCount: scene.retryCount + 1,
+        }))!;
+        this.callbacks.onSceneChanged(failed);
+        this.log('error', `Lỗi video "${scene.title}": ${msg}`);
+      }
+    }
+
+    this.setStatus({
+      phase: 'IDLE',
+      activeProjectId: null,
+      activeSceneId: null,
+      resumePhase: null,
+      progress: null,
+    });
+    this.log('success', `Hoàn tất tạo video (${completed}/${queue.length}). Bấm "Ghép Video" để xuất file hoàn chỉnh!`);
+  }
+
+  async runAssemble(projectId: string): Promise<Project> {
+    if (
+      this.status.phase === 'RUNNING_IMAGES' ||
+      this.status.phase === 'RUNNING_VIDEOS' ||
+      this.status.phase === 'ASSEMBLING'
+    ) {
+      throw new Error('Đang có tiến trình chạy.');
+    }
+
+    const project = await getProject(projectId);
+    if (!project) throw new Error('Không tìm thấy dự án.');
+    const scenes = await listScenes(projectId);
+
+    this.setStatus({
+      phase: 'ASSEMBLING',
+      activeProjectId: projectId,
+      activeSceneId: null,
+      resumePhase: null,
+      pauseReason: null,
+      progress: {
+        completed: 0,
+        total: scenes.length,
+        currentLabel: 'Đang ghép video hoàn chỉnh...',
+      },
+    });
+
+    try {
+      const result = await assembleVideoBlob(
+        project,
+        scenes,
+        getMediaBlob,
+        (lvl, msg) => this.log(lvl, msg)
+      );
+      const saved = await saveMediaBlob(
+        result.blob,
+        `${project.name.replace(/\s+/g, '_')}_final.${result.ext}`
+      );
+      const updated = (await updateProject(project.id, {
+        finalVideoMediaId: saved.id,
+        finalVideoExt: result.ext,
+      }))!;
+      this.callbacks.onProjectChanged(updated);
+      this.setStatus({ phase: 'IDLE', activeProjectId: null, progress: null });
+      return updated;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log('error', `Lỗi ghép video: ${msg}`);
+      this.setStatus({ phase: 'IDLE', activeProjectId: null, progress: null });
+      throw err;
+    }
+  }
+}

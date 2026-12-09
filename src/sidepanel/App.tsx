@@ -1,0 +1,396 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { splitScriptToScenes } from '../shared/script-splitter';
+import {
+  createProject,
+  createScene,
+  deleteMediaBlob,
+  deleteProject,
+  deleteScene,
+  getProject,
+  listProjects,
+  listScenes,
+  reorderScenes,
+  resetStuckStatuses,
+  saveMediaBlob,
+  updateProject,
+  updateScene,
+} from '../shared/storage-db';
+import type {
+  FlowTabInfo,
+  LogEntry,
+  Project,
+  RunStatusSnapshot,
+  Scene,
+  SceneMode,
+  TransitionType,
+} from '../shared/types';
+import { ExportTab } from './components/ExportTab';
+import { HeaderBar } from './components/HeaderBar';
+import { PipelineFooter } from './components/PipelineFooter';
+import { ScriptTab } from './components/ScriptTab';
+import { SettingsTab } from './components/SettingsTab';
+import { StoryboardTab } from './components/StoryboardTab';
+import {
+  ExtensionOrchestrator,
+  openOrFocusFlowTab,
+  queryFlowTab,
+} from './orchestrator';
+
+type TabKey = 'script' | 'storyboard' | 'export' | 'settings';
+
+export default function App() {
+  const [tab, setTab] = useState<TabKey>('script');
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [activeProject, setActiveProject] = useState<Project | null>(null);
+  const [scenes, setScenes] = useState<Scene[]>([]);
+  const [flowTab, setFlowTab] = useState<FlowTabInfo>({
+    found: false,
+    tabId: null,
+    url: null,
+    title: null,
+    needsLogin: false,
+  });
+  const [runStatus, setRunStatus] = useState<RunStatusSnapshot>({
+    phase: 'IDLE',
+    activeProjectId: null,
+    activeSceneId: null,
+    resumePhase: null,
+    pauseReason: null,
+    progress: null,
+  });
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const orchestratorRef = useRef<ExtensionOrchestrator | null>(null);
+  if (!orchestratorRef.current) {
+    orchestratorRef.current = new ExtensionOrchestrator({
+      onStatus: (s) => setRunStatus(s),
+      onLog: (entry) => setLogs((prev) => [...prev.slice(-199), entry]),
+      onSceneChanged: (updated) => {
+        setScenes((prev) =>
+          prev.some((s) => s.id === updated.id)
+            ? prev.map((s) => (s.id === updated.id ? updated : s))
+            : prev
+        );
+      },
+      onProjectChanged: (updated) => {
+        setActiveProject((curr) =>
+          curr && curr.id === updated.id ? updated : curr
+        );
+        setProjects((prev) =>
+          prev.map((p) => (p.id === updated.id ? updated : p))
+        );
+      },
+    });
+  }
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((curr) => (curr === msg ? null : curr));
+    }, 4000);
+  }, []);
+
+  const loadProjectDetail = useCallback(async (projectId: string) => {
+    await resetStuckStatuses(projectId);
+    const p = await getProject(projectId);
+    const sc = await listScenes(projectId);
+    setActiveProject(p);
+    setScenes(sc);
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      let list = await listProjects();
+      if (list.length === 0) {
+        const first = await createProject({
+          name: 'Video Google Flow #1',
+          aspectRatio: '16:9',
+          fps: 24,
+          provider: 'flow-tab',
+        });
+        list = [first];
+      }
+      setProjects(list);
+      await loadProjectDetail(list[0].id);
+    })();
+  }, [loadProjectDetail]);
+
+  useEffect(() => {
+    const refreshFlow = () => {
+      void queryFlowTab().then(setFlowTab).catch(() => {});
+    };
+    refreshFlow();
+    const timer = setInterval(refreshFlow, 3000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const isBusy =
+    runStatus.phase === 'RUNNING_IMAGES' ||
+    runStatus.phase === 'RUNNING_VIDEOS' ||
+    runStatus.phase === 'ASSEMBLING';
+
+  const handleCreateProject = async () => {
+    const name = window.prompt(
+      'Tên dự án mới:',
+      `Dự án Flow #${projects.length + 1}`
+    );
+    if (!name) return;
+    const created = await createProject({
+      name,
+      provider: activeProject?.provider ?? 'flow-tab',
+    });
+    setProjects((prev) => [created, ...prev]);
+    await loadProjectDetail(created.id);
+  };
+
+  const handleDeleteProject = async (id: string) => {
+    if (!window.confirm('Xóa dự án này và toàn bộ scene?')) return;
+    await deleteProject(id);
+    const list = await listProjects();
+    setProjects(list);
+    if (list.length > 0) await loadProjectDetail(list[0].id);
+  };
+
+  const handleUpdateProject = async (patch: Partial<Project>) => {
+    if (!activeProject) return;
+    setActiveProject((curr) => (curr ? { ...curr, ...patch } : curr));
+    const updated = await updateProject(activeProject.id, patch);
+    if (!updated) return;
+    setActiveProject(updated);
+    setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+  };
+
+  const handleImportScript = async (payload: {
+    scriptText: string;
+    defaultMode: SceneMode;
+    defaultDurationSec: number;
+    defaultTransition: TransitionType;
+    replaceExisting: boolean;
+  }) => {
+    if (!activeProject) return;
+    const drafts = splitScriptToScenes(payload.scriptText, {
+      defaultMode: payload.defaultMode,
+      defaultDurationSec: payload.defaultDurationSec,
+      defaultTransition: payload.defaultTransition,
+    });
+    if (drafts.length === 0) {
+      showToast('Không tách được scene nào từ kịch bản.');
+      return;
+    }
+    if (payload.replaceExisting) {
+      for (const old of scenes) {
+        await deleteScene(old.id);
+      }
+    }
+    for (const d of drafts) {
+      await createScene(activeProject.id, d);
+    }
+    setScenes(await listScenes(activeProject.id));
+    setTab('storyboard');
+    showToast(`Đã tạo ${drafts.length} scene.`);
+  };
+
+  return (
+    <div className="h-screen flex flex-col bg-[#0B0D12] text-slate-100 overflow-hidden">
+      <HeaderBar
+        projects={projects}
+        activeProject={activeProject}
+        flowTab={flowTab}
+        isBusy={isBusy}
+        onSelectProject={(id) => void loadProjectDetail(id)}
+        onCreateProject={() => void handleCreateProject()}
+        onDeleteProject={(id) => void handleDeleteProject(id)}
+        onOpenFlow={() =>
+          void openOrFocusFlowTab()
+            .then(setFlowTab)
+            .catch((e) => showToast(String(e)))
+        }
+      />
+
+      {/* Tab Navigation */}
+      <nav className="grid grid-cols-4 border-b border-[#22283A] bg-[#0E121B] text-[11px] font-medium shrink-0">
+        {(
+          [
+            ['script', 'Kịch bản'],
+            ['storyboard', `Storyboard (${scenes.length})`],
+            ['export', 'Xuất Video'],
+            ['settings', 'Cài đặt'],
+          ] as Array<[TabKey, string]>
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            onClick={() => setTab(key)}
+            className={`py-2 border-b-2 transition-colors cursor-pointer ${
+              tab === key
+                ? 'border-indigo-500 text-white bg-[#131826]'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {/* Scrollable Tab Body */}
+      <main className="flex-1 overflow-y-auto min-h-0">
+        {!activeProject ? (
+          <div className="p-6 text-center text-xs text-slate-400">
+            Đang tải dữ liệu...
+          </div>
+        ) : tab === 'script' ? (
+          <ScriptTab
+            project={activeProject}
+            isBusy={isBusy}
+            onUpdateProject={handleUpdateProject}
+            onUploadReferences={async (files) => {
+              const ids = [...activeProject.referenceMediaIds];
+              for (const f of Array.from(files)) {
+                const m = await saveMediaBlob(f, f.name);
+                ids.push(m.id);
+              }
+              await handleUpdateProject({ referenceMediaIds: ids });
+            }}
+            onRemoveReference={async (mediaId) => {
+              await deleteMediaBlob(mediaId);
+              await handleUpdateProject({
+                referenceMediaIds: activeProject.referenceMediaIds.filter(
+                  (id) => id !== mediaId
+                ),
+              });
+            }}
+            onUploadBgm={async (file) => {
+              if (activeProject.bgmMediaId) {
+                await deleteMediaBlob(activeProject.bgmMediaId);
+              }
+              const saved = await saveMediaBlob(file, file.name);
+              await handleUpdateProject({ bgmMediaId: saved.id });
+              showToast('Đã lưu nhạc nền BGM.');
+            }}
+            onRemoveBgm={async () => {
+              if (activeProject.bgmMediaId) {
+                await deleteMediaBlob(activeProject.bgmMediaId);
+              }
+              await handleUpdateProject({ bgmMediaId: null });
+            }}
+            onImportScript={handleImportScript}
+          />
+        ) : tab === 'storyboard' ? (
+          <StoryboardTab
+            scenes={scenes}
+            activeSceneId={runStatus.activeSceneId}
+            isBusy={isBusy}
+            onAddScene={async () => {
+              const created = await createScene(activeProject.id, {
+                title: `Scene ${scenes.length + 1}`,
+                durationSec: 8,
+                mode: scenes.length === 0 ? 'image_to_video' : 'chain_last_frame',
+              });
+              setScenes((prev) => [...prev, created]);
+            }}
+            onUpdateScene={async (sceneId, patch) => {
+              const updated = await updateScene(sceneId, patch);
+              if (updated) {
+                setScenes((prev) =>
+                  prev.map((s) => (s.id === sceneId ? updated : s))
+                );
+              }
+            }}
+            onDeleteScene={async (sceneId) => {
+              await deleteScene(sceneId);
+              setScenes(await listScenes(activeProject.id));
+            }}
+            onMoveScene={async (idx, dir) => {
+              const target = idx + dir;
+              if (target < 0 || target >= scenes.length) return;
+              const next = [...scenes];
+              const [moved] = next.splice(idx, 1);
+              next.splice(target, 0, moved);
+              setScenes(
+                await reorderScenes(
+                  activeProject.id,
+                  next.map((s) => s.id)
+                )
+              );
+            }}
+            onRegenerate={async (sceneId, target) => {
+              try {
+                if (target === 'image') {
+                  await orchestratorRef.current!.runImages(activeProject.id, [
+                    sceneId,
+                  ]);
+                } else {
+                  await orchestratorRef.current!.runVideos(activeProject.id, [
+                    sceneId,
+                  ]);
+                }
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : String(err));
+              }
+            }}
+            onUploadSceneImage={async (sceneId, file) => {
+              const saved = await saveMediaBlob(file, file.name);
+              const updated = await updateScene(sceneId, {
+                imageMediaId: saved.id,
+                status: 'IMAGE_READY',
+                errorMessage: null,
+              });
+              if (updated) {
+                setScenes((prev) =>
+                  prev.map((s) => (s.id === sceneId ? updated : s))
+                );
+              }
+            }}
+          />
+        ) : tab === 'export' ? (
+          <ExportTab project={activeProject} scenes={scenes} logs={logs} />
+        ) : (
+          <SettingsTab onToast={showToast} />
+        )}
+      </main>
+
+      {activeProject && (
+        <PipelineFooter
+          scenes={scenes}
+          runStatus={runStatus}
+          onRunImages={() => {
+            setTab('storyboard');
+            void orchestratorRef.current!.runImages(activeProject.id).catch((e) => {
+              showToast(e instanceof Error ? e.message : String(e));
+            });
+          }}
+          onRunVideos={() => {
+            setTab('storyboard');
+            void orchestratorRef.current!.runVideos(activeProject.id).catch((e) => {
+              showToast(e instanceof Error ? e.message : String(e));
+            });
+          }}
+          onAssemble={() => {
+            void orchestratorRef.current!
+              .runAssemble(activeProject.id)
+              .then(() => {
+                setTab('export');
+                showToast('Đã ghép xong video hoàn chỉnh!');
+              })
+              .catch((e) => {
+                showToast(e instanceof Error ? e.message : String(e));
+              });
+          }}
+          onPause={() => orchestratorRef.current!.requestPause()}
+          onResume={() => {
+            void orchestratorRef.current!.resume().catch((e) => {
+              showToast(e instanceof Error ? e.message : String(e));
+            });
+          }}
+          onCancel={() => orchestratorRef.current!.cancel()}
+        />
+      )}
+
+      {toast && (
+        <div className="fixed top-14 right-3 z-50 max-w-xs bg-[#181E2E] border border-indigo-500/40 text-slate-100 text-xs px-3 py-2 rounded-lg shadow-xl">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,33 +1,34 @@
 {
-  "name": "flow-video-studio",
+  "name": "flowstudio-chrome-extension",
   "version": "1.0.0",
   "private": true,
-  "description": "Local Web UI + Playwright Browser Automation + FFmpeg Video Assembly for Google Flow",
+  "type": "module",
+  "description": "Chrome Extension (Manifest V3) automating Google Flow (flow.google.com) for batch images, videos, and stitched final video",
   "scripts": {
-    "dev:server": "tsx watch server/index.ts",
-    "dev:web": "npm --prefix web run dev",
-    "dev": "concurrently \"npm run dev:server\" \"npm run dev:web\"",
-    "build:web": "npm --prefix web run build",
-    "typecheck:server": "tsc -p tsconfig.server.json --noEmit",
-    "build": "npm run typecheck:server && npm run build:web",
-    "start": "tsx server/index.ts",
-    "test:e2e-mock": "tsx scripts/e2e-mock-test.ts"
+    "icons": "node scripts/generate-icons.mjs",
+    "typecheck": "tsc --noEmit",
+    "build:ui": "vite build",
+    "build:content": "vite build --config vite.content.config.ts",
+    "build": "npm run icons && npm run typecheck && npm run build:ui && npm run build:content",
+    "dev": "vite build --watch",
+    "test:e2e": "node scripts/e2e-extension-test.mjs"
   },
   "dependencies": {
-    "cors": "^2.8.5",
-    "express": "^5.1.0",
-    "multer": "^2.0.0",
-    "playwright-core": "^1.51.1",
-    "uuid": "^11.1.0"
+    "lucide-react": "^0.479.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "webm-muxer": "^5.1.4"
   },
   "devDependencies": {
-    "@types/cors": "^2.8.17",
-    "@types/express": "^5.0.1",
-    "@types/multer": "^1.4.12",
+    "@tailwindcss/vite": "^4.0.12",
+    "@types/chrome": "^0.0.312",
     "@types/node": "^22.13.10",
-    "@types/uuid": "^10.0.0",
-    "concurrently": "^9.1.2",
-    "tsx": "^4.19.3",
-    "typescript": "^5.8.2"
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "playwright-core": "^1.51.1",
+    "tailwindcss": "^4.0.12",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.1"
   }
 }

@@ -1,0 +1,177 @@
+export type ProviderType = 'flow-tab' | 'mock-local';
+
+export type SceneMode =
+  | 'image_to_video'
+  | 'chain_last_frame'
+  | 'first_last_frame'
+  | 'text_to_video';
+
+export type TransitionType = 'cut' | 'fade' | 'dissolve';
+
+export type SceneStatus =
+  | 'PENDING'
+  | 'IMAGE_GENERATING'
+  | 'IMAGE_READY'
+  | 'VIDEO_GENERATING'
+  | 'VIDEO_READY'
+  | 'FAILED';
+
+export type AspectRatio = '16:9' | '9:16';
+
+export interface Project {
+  id: string;
+  name: string;
+  aspectRatio: AspectRatio;
+  fps: 24 | 30;
+  stylePrompt: string;
+  provider: ProviderType;
+  bgmMediaId: string | null;
+  bgmVolume: number;
+  burnSubtitles: boolean;
+  referenceMediaIds: string[];
+  finalVideoMediaId: string | null;
+  finalVideoExt: 'mp4' | 'webm' | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Scene {
+  id: string;
+  projectId: string;
+  orderIndex: number;
+  title: string;
+  durationSec: number;
+  mode: SceneMode;
+  transition: TransitionType;
+  transitionDurationSec: number;
+  imagePrompt: string;
+  endImagePrompt: string;
+  videoPrompt: string;
+  narration: string;
+  status: SceneStatus;
+  imageMediaId: string | null;
+  endImageMediaId: string | null;
+  videoMediaId: string | null;
+  errorMessage: string | null;
+  retryCount: number;
+  updatedAt: string;
+}
+
+export interface StoredMedia {
+  id: string;
+  blob: Blob;
+  mimeType: string;
+  filename: string;
+  createdAt: string;
+}
+
+export interface AppSettings {
+  imageTimeoutMs: number;
+  videoTimeoutMs: number;
+  maxRetries: number;
+}
+
+export interface SelectorConfig {
+  flowUrl: string;
+  newProjectButton: string[];
+  imageModeTab: string[];
+  videoModeTab: string[];
+  framesToVideoTab: string[];
+  ingredientsTab: string[];
+  promptTextarea: string[];
+  fileUploadInput: string[];
+  aspectRatioButton: string[];
+  aspect16x9Option: string[];
+  aspect9x16Option: string[];
+  generateButton: string[];
+  generatingIndicator: string[];
+  latestResultMedia: string[];
+  downloadButton: string[];
+  errorToast: string[];
+}
+
+export type RunPhase =
+  | 'IDLE'
+  | 'RUNNING_IMAGES'
+  | 'RUNNING_VIDEOS'
+  | 'ASSEMBLING'
+  | 'PAUSED_FOR_USER';
+
+export interface RunStatusSnapshot {
+  phase: RunPhase;
+  activeProjectId: string | null;
+  activeSceneId: string | null;
+  resumePhase: 'images' | 'videos' | null;
+  pauseReason: string | null;
+  progress: {
+    completed: number;
+    total: number;
+    currentLabel: string;
+  } | null;
+}
+
+export interface LogEntry {
+  id: string;
+  timestamp: string;
+  level: 'info' | 'warn' | 'error' | 'success';
+  message: string;
+}
+
+export interface DomElementSnapshot {
+  tag: string;
+  role: string | null;
+  ariaLabel: string | null;
+  text: string;
+  placeholder: string | null;
+  type: string | null;
+  dataTestId: string | null;
+  suggestedSelector: string;
+}
+
+export interface FlowTabInfo {
+  found: boolean;
+  tabId: number | null;
+  url: string | null;
+  title: string | null;
+  needsLogin: boolean;
+}
+
+export interface InspectDomResponse {
+  ok: boolean;
+  url: string;
+  title: string;
+  needsLogin: boolean;
+  elements: DomElementSnapshot[];
+  error?: string;
+}
+
+export interface PortImageRequest {
+  type: 'RUN_IMAGE';
+  requestId: string;
+  prompt: string;
+  aspectRatio: AspectRatio;
+  referenceDataUrls: Array<{ dataUrl: string; filename: string }>;
+  selectors: SelectorConfig;
+  timeoutMs: number;
+}
+
+export interface PortVideoRequest {
+  type: 'RUN_VIDEO';
+  requestId: string;
+  mode: SceneMode;
+  prompt: string;
+  aspectRatio: AspectRatio;
+  startFrameDataUrl?: { dataUrl: string; filename: string } | null;
+  endFrameDataUrl?: { dataUrl: string; filename: string } | null;
+  referenceDataUrls: Array<{ dataUrl: string; filename: string }>;
+  selectors: SelectorConfig;
+  timeoutMs: number;
+}
+
+export type PortRequest = PortImageRequest | PortVideoRequest;
+
+export type PortEvent =
+  | { type: 'LOG'; level: LogEntry['level']; message: string }
+  | { type: 'DONE'; requestId: string; dataUrl: string; mimeType: string }
+  | { type: 'PAUSE_FOR_USER'; requestId: string; reason: string }
+  | { type: 'ERROR'; requestId: string; message: string; retryable?: boolean };

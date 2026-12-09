@@ -1,7 +1,4 @@
 node_modules/
-data/
-dist-server/
-web/node_modules/
-web/dist/
-.env
+dist/
+.tmp-test-profile/
 *.log
