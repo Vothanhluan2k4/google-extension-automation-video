@@ -57,6 +57,10 @@ async function main() {
     fs.readFileSync(path.join(DIST_DIR, 'manifest.json'), 'utf8')
   );
   assert.ok(
+    manifest.permissions?.includes('debugger'),
+    'dist/manifest.json must include debugger permission for trusted click/Enter fallback'
+  );
+  assert.ok(
     manifest.host_permissions?.includes('https://generativelanguage.googleapis.com/*'),
     'dist/manifest.json must allow https://generativelanguage.googleapis.com/*'
   );
@@ -315,6 +319,7 @@ async function main() {
       window.__clearClicks = 0;
       window.__feedbackClicks = 0;
       window.__sendClicks = 0;
+      window.__trustedClicks = 0;
       window.__sentPrompt = '';
       document.getElementById('chip-variants').addEventListener('click', () => {
         window.__chipClicks++;
@@ -331,25 +336,42 @@ async function main() {
       document.getElementById('btn-thumb-down').addEventListener('click', () => {
         window.__feedbackClicks++;
       });
-      document.getElementById('btn-send').addEventListener('click', () => {
+      // Simulate Google Flow ignoring untrusted DOM clicks
+      document.getElementById('btn-send').addEventListener('click', (e) => {
         window.__sendClicks++;
-        const promptEl = document.getElementById('flow-prompt');
-        window.__sentPrompt = promptEl.value;
-        promptEl.value = '';
-        const canvas = document.createElement('canvas');
-        canvas.width = 256;
-        canvas.height = 256;
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = '#4f46e5';
-        ctx.fillRect(0, 0, 256, 256);
-        const img = document.createElement('img');
-        img.src = canvas.toDataURL('image/png');
-        document.getElementById('gallery').appendChild(img);
+        if (!e.isTrusted) return;
       });
 
       window.__portEvents = [];
       window.chrome = {
         runtime: {
+          sendMessage(msg) {
+            if (msg?.type === 'BG_TRUSTED_CLICK') {
+              const sendRect = document.getElementById('btn-send').getBoundingClientRect();
+              const hitBtn =
+                msg.x >= sendRect.left &&
+                msg.x <= sendRect.right &&
+                msg.y >= sendRect.top &&
+                msg.y <= sendRect.bottom;
+              if (hitBtn) {
+                window.__trustedClicks++;
+                const promptEl = document.getElementById('flow-prompt');
+                window.__sentPrompt = promptEl.value;
+                promptEl.value = '';
+                const canvas = document.createElement('canvas');
+                canvas.width = 256;
+                canvas.height = 256;
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = '#4f46e5';
+                ctx.fillRect(0, 0, 256, 256);
+                const img = document.createElement('img');
+                img.src = canvas.toDataURL('image/png');
+                document.getElementById('gallery').appendChild(img);
+              }
+              return Promise.resolve({ ok: hitBtn });
+            }
+            return Promise.resolve({ ok: true });
+          },
           onMessage: {
             addListener(fn) {
               window.__testOnMsg = fn;
@@ -388,6 +410,7 @@ async function main() {
                 clearClicks: window.__clearClicks,
                 feedbackClicks: window.__feedbackClicks,
                 sendClicks: window.__sendClicks,
+                trustedClicks: window.__trustedClicks,
                 promptValue: window.__sentPrompt,
               });
             }
@@ -427,7 +450,8 @@ async function main() {
     assert.equal(runImageRes.chipClicks, 0, 'Starter suggestion chips must NEVER be clicked');
     assert.equal(runImageRes.clearClicks, 0, 'Top-right x clear button must NEVER be clicked');
     assert.equal(runImageRes.feedbackClicks, 0, 'Feedback buttons above composer must NEVER be clicked');
-    assert.equal(runImageRes.sendClicks, 1, 'Composer -> role=button send must be clicked once even across 8 nesting levels');
+    assert.equal(runImageRes.sendClicks, 1, 'Composer -> role=button send must be targeted');
+    assert.equal(runImageRes.trustedClicks, 1, 'Must fall back to BG_TRUSTED_CLICK with exact coordinates when DOM click is ignored');
     assert.ok(
       runImageRes.promptValue.includes('without asking follow-up questions'),
       'Expected direct zero-question prompt framing'

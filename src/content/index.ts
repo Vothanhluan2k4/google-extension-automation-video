@@ -315,6 +315,11 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
   }
 
   function findSubmitButtonByGeometry(promptBox: HTMLElement): HTMLElement | null {
+    try {
+      promptBox.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } catch {
+      // Ignore
+    }
     const promptRect = promptBox.getBoundingClientRect();
     const candidates = queryAllDeep(document, 'button, [role="button"]').filter((el) => {
       if (el === promptBox || el.contains(promptBox)) return false;
@@ -326,9 +331,9 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
         return false;
       }
       const inHorizontalColumn =
-        rect.left >= promptRect.left - 60 && rect.right <= promptRect.right + 120;
+        rect.left >= promptRect.left - 80 && rect.right <= promptRect.right + 180;
       const inFooterBand =
-        rect.top >= promptRect.bottom - 56 && rect.top <= promptRect.bottom + 200;
+        rect.top >= promptRect.bottom - 80 && rect.top <= promptRect.bottom + 240;
       return inHorizontalColumn && inFooterBand;
     });
 
@@ -557,12 +562,28 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     } @(${Math.round(rect.left)},${Math.round(rect.top)})`;
   }
 
+  async function sendBgMessage<T>(payload: Record<string, unknown>): Promise<T | null> {
+    if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+      return null;
+    }
+    try {
+      return (await chrome.runtime.sendMessage(payload)) as T;
+    } catch {
+      return null;
+    }
+  }
+
   async function submitPrompt(
     promptBox: HTMLElement,
     selectors: SelectorConfig,
     postEvent: (ev: PortEvent) => void,
     kind: 'image' | 'video'
   ): Promise<void> {
+    const sentSuccessMsg =
+      kind === 'image'
+        ? '[Flow Tab] Đã gửi lệnh tạo ảnh lên Flow...'
+        : '[Flow Tab] Đã gửi lệnh tạo video, đang đợi Flow render...';
+
     const genBtn = await findSubmitButton(promptBox, selectors.generateButton);
     if (genBtn) {
       const waitEnableUntil = Date.now() + 1500;
@@ -577,38 +598,44 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
           message: `[Flow Tab] Bấm nút gửi: ${desc}`,
         });
         clickButtonFully(genBtn);
-        await sleep(550);
+        await sleep(500);
         if (isPromptCleared(promptBox)) {
-          postEvent({
-            type: 'LOG',
-            level: 'info',
-            message:
-              kind === 'image'
-                ? '[Flow Tab] Đã gửi lệnh tạo ảnh lên Flow...'
-                : '[Flow Tab] Đã gửi lệnh tạo video, đang đợi Flow render...',
-          });
+          postEvent({ type: 'LOG', level: 'info', message: sentSuccessMsg });
           return;
         }
 
+        try {
+          genBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        } catch {
+          // Ignore
+        }
         const rect = genBtn.getBoundingClientRect();
-        const hitEl = document.elementFromPoint(
-          rect.left + rect.width / 2,
-          rect.top + rect.height / 2
-        ) as HTMLElement | null;
-        if (hitEl && hitEl !== genBtn) {
-          clickButtonFully(hitEl);
-          await sleep(400);
-          if (isPromptCleared(promptBox)) {
-            postEvent({
-              type: 'LOG',
-              level: 'info',
-              message:
-                kind === 'image'
-                  ? '[Flow Tab] Đã gửi lệnh tạo ảnh lên Flow...'
-                  : '[Flow Tab] Đã gửi lệnh tạo video, đang đợi Flow render...',
-            });
-            return;
-          }
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+
+        postEvent({
+          type: 'LOG',
+          level: 'info',
+          message: `[Flow Tab] Nút gửi không phản hồi click DOM, đang gửi click thật (trusted) tại (${Math.round(
+            cx
+          )}, ${Math.round(cy)})...`,
+        });
+        const clickRes = await sendBgMessage<{ ok: boolean; error?: string }>({
+          type: 'BG_TRUSTED_CLICK',
+          x: cx,
+          y: cy,
+        });
+        if (clickRes && !clickRes.ok && clickRes.error) {
+          postEvent({
+            type: 'LOG',
+            level: 'warn',
+            message: `[Flow Tab] Trusted click báo: ${clickRes.error}`,
+          });
+        }
+        await sleep(600);
+        if (isPromptCleared(promptBox)) {
+          postEvent({ type: 'LOG', level: 'info', message: sentSuccessMsg });
+          return;
         }
       }
     }
@@ -632,18 +659,48 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       return;
     }
 
-    dispatchEnter(promptBox, true);
-    const retryBtn = await findSubmitButton(promptBox, selectors.generateButton);
-    if (retryBtn && !isElementDisabled(retryBtn)) {
-      clickButtonFully(retryBtn);
+    try {
+      promptBox.scrollIntoView({ block: 'center', inline: 'nearest' });
+    } catch {
+      // Ignore
     }
+    promptBox.focus();
+    const pRect = promptBox.getBoundingClientRect();
+    const px = pRect.left + Math.min(40, Math.max(8, pRect.width / 2));
+    const py = pRect.top + Math.min(24, Math.max(8, pRect.height / 2));
+
     postEvent({
       type: 'LOG',
       level: 'info',
+      message: '[Flow Tab] Đang gửi phím Enter thật (trusted) vào ô prompt...',
+    });
+    const enterRes = await sendBgMessage<{ ok: boolean; error?: string }>({
+      type: 'BG_TRUSTED_ENTER',
+      x: px,
+      y: py,
+    });
+    if (enterRes && !enterRes.ok && enterRes.error) {
+      postEvent({
+        type: 'LOG',
+        level: 'warn',
+        message: `[Flow Tab] Trusted Enter báo: ${enterRes.error}`,
+      });
+    }
+    await sleep(600);
+    if (isPromptCleared(promptBox)) {
+      postEvent({
+        type: 'LOG',
+        level: 'info',
+        message: '[Flow Tab] Đã gửi lệnh bằng phím Enter thật!',
+      });
+      return;
+    }
+
+    postEvent({
+      type: 'LOG',
+      level: 'warn',
       message:
-        kind === 'image'
-          ? '[Flow Tab] Đã gửi lệnh tạo ảnh lên Flow...'
-          : '[Flow Tab] Đã gửi lệnh tạo video, đang đợi Flow render...',
+        '[Flow Tab] Ô prompt vẫn chưa gửi đi sau cả click thật và Enter thật.',
     });
   }
 

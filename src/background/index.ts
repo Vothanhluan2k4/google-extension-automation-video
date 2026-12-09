@@ -124,7 +124,112 @@ async function openOrFocusFlowTab(flowUrl?: string): Promise<FlowTabInfo> {
   return findFlowTab();
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+async function dispatchTrustedClick(
+  tabId: number,
+  x: number,
+  y: number
+): Promise<{ ok: boolean; error?: string }> {
+  const target = { tabId };
+  const px = Math.round(x);
+  const py = Math.round(y);
+  try {
+    await chrome.debugger.attach(target, '1.3');
+    await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: px,
+      y: py,
+      button: 'none',
+    });
+    await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: px,
+      y: py,
+      button: 'left',
+      clickCount: 1,
+      buttons: 1,
+    });
+    await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: px,
+      y: py,
+      button: 'left',
+      clickCount: 1,
+      buttons: 0,
+    });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    await chrome.debugger.detach(target).catch(() => {});
+  }
+}
+
+async function dispatchTrustedEnter(
+  tabId: number,
+  x?: number,
+  y?: number
+): Promise<{ ok: boolean; error?: string }> {
+  const target = { tabId };
+  try {
+    await chrome.debugger.attach(target, '1.3');
+    if (typeof x === 'number' && typeof y === 'number') {
+      const px = Math.round(x);
+      const py = Math.round(y);
+      await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: px,
+        y: py,
+        button: 'left',
+        clickCount: 1,
+        buttons: 1,
+      });
+      await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: px,
+        y: py,
+        button: 'left',
+        clickCount: 1,
+        buttons: 0,
+      });
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', {
+      type: 'rawKeyDown',
+      key: 'Enter',
+      code: 'Enter',
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13,
+    });
+    await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', {
+      type: 'char',
+      text: '\r',
+      unmodifiedText: '\r',
+      key: 'Enter',
+      code: 'Enter',
+      windowsVirtualKeyCode: 13,
+    });
+    await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: 'Enter',
+      code: 'Enter',
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13,
+    });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    await chrome.debugger.detach(target).catch(() => {});
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.type !== 'string') return false;
 
   if (msg.type === 'BG_GET_FLOW_TAB') {
@@ -166,6 +271,30 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           error: err instanceof Error ? err.message : String(err),
         })
       );
+    return true;
+  }
+
+  if (msg.type === 'BG_TRUSTED_CLICK') {
+    const tabId = sender.tab?.id ?? msg.tabId;
+    if (
+      typeof tabId !== 'number' ||
+      typeof msg.x !== 'number' ||
+      typeof msg.y !== 'number'
+    ) {
+      sendResponse({ ok: false, error: 'Missing tabId or coordinates' });
+      return false;
+    }
+    void dispatchTrustedClick(tabId, msg.x, msg.y).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'BG_TRUSTED_ENTER') {
+    const tabId = sender.tab?.id ?? msg.tabId;
+    if (typeof tabId !== 'number') {
+      sendResponse({ ok: false, error: 'Missing tabId' });
+      return false;
+    }
+    void dispatchTrustedEnter(tabId, msg.x, msg.y).then(sendResponse);
     return true;
   }
 
