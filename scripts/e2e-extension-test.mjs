@@ -193,16 +193,16 @@ async function main() {
         const tiktokPayload = {
           projectTitle: 'TikTok Ads — Son Kem Lì Velvet',
           stylePrompt:
-            'Authentic Vietnamese TikTok creator portrait, exact Velvet matte lipstick tube, crisp 9:16 vertical UGC lighting',
+            'Authentic Vietnamese TikTok creator portrait @badhandle123, exact Velvet matte lipstick tube, crisp 9:16 vertical UGC lighting',
           scenes: [
             {
               title: 'Cảnh 1: Hook gây tò mò 3 giây đầu',
               adBeat: 'hook',
               subjectFocus: 'both',
               imagePrompt:
-                'Young Vietnamese creator holding the exact Velvet lipstick tube near cheek, bright natural 9:16 vertical framing',
+                'Young Vietnamese TikTok creator @testuser holding the exact Velvet lipstick tube near cheek, bright natural 9:16 vertical framing',
               videoPrompt:
-                'Creator leans slightly toward camera holding lipstick with excited expression',
+                'Creator leans slightly toward camera holding lipstick with excited TikTok expression',
               narration: 'Tìm được thỏi son kem lì đánh cả ngày không trôi siêu mê luôn!',
               transition: 'cut',
             },
@@ -446,6 +446,14 @@ async function main() {
     await page.waitForSelector('text=Ảnh 1/3', { timeout: 5_000 });
     const directProdBtnCount = await page.getByRole('button', { name: 'Dùng ảnh SP gốc' }).count();
     assert.equal(directProdBtnCount, 3, 'Expected "Dùng ảnh SP gốc" button on Storyboard scene cards');
+    // Verify TikTok brand words and @handles were stripped from visual prompts to prevent fake TikTok ID watermarks
+    const storyboardPrompts = await page
+      .locator('textarea')
+      .evaluateAll((els) => els.map((e) => e.value));
+    assert.ok(
+      storyboardPrompts.every((v) => !/\btiktok\b/i.test(v) && !/@[a-z0-9_.-]{2,}/i.test(v)),
+      `Expected zero "TikTok" or "@username" watermark triggers in prompts, got: ${JSON.stringify(storyboardPrompts)}`
+    );
 
     // Run 1-click Full Auto in 9:16 TikTok mode and verify vertical assembled output
     await page.getByRole('button', { name: /Tự Động Chạy Trọn Bộ/ }).click();

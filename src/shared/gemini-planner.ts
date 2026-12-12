@@ -39,7 +39,7 @@ export const VIETNAMESE_VOICE_OPTIONS: Array<{
   {
     id: 'vn-tiktok-energetic',
     label: 'TikTok Review (nhanh, năng động, bắt tai)',
-    promptDesc: 'fast-paced, energetic, authentic young Vietnamese TikTok KOC/reviewer voice with natural excitement and persuasive rhythm',
+    promptDesc: 'fast-paced, energetic, authentic young Vietnamese product reviewer voice with natural excitement and persuasive rhythm',
   },
   {
     id: 'vn-male-story',
@@ -427,6 +427,7 @@ export async function generateStoryboardWithGemini(params: {
     `- Output exactly ${sceneCount} scenes forming a clear narrative arc (intro -> development -> climax -> ending).`,
     '- Maintain visual & character consistency across all scenes.',
     `- Each scene will be generated as an ~8s clip in ${params.aspectRatio} framing.`,
+    '- NEVER include platform names ("TikTok", "Douyin", "Reels"), watermarks, logos, @usernames, or UI overlays in "stylePrompt", "imagePrompt", or "videoPrompt". Keep every frame 100% clean raw footage.',
     ...voiceRules,
   ].join('\n');
 
@@ -542,6 +543,26 @@ export async function generateStoryboardWithGemini(params: {
   };
 }
 
+function cleanVisualPromptOfWatermarks(text: string): string {
+  return text
+    .replace(/\b(?:tiktok|tik\s*tok|douyin)\s*(?:shop|creator|style|ugc|ad|video|vibe|aesthetic|handheld|voiceover|koc|reviewer|framing|viewing)?\b/gi, (m) => {
+      const lower = m.toLowerCase();
+      if (lower.includes('creator') || lower.includes('koc') || lower.includes('reviewer')) {
+        return 'lifestyle product reviewer';
+      }
+      if (lower.includes('voiceover')) return 'voiceover';
+      if (lower.includes('handheld')) return 'handheld';
+      if (lower.includes('shop')) return 'online store';
+      return 'vertical short-form';
+    })
+    .replace(/(^|\s)@[a-zA-Z0-9_.-]{2,}/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+const NO_WATERMARK_DIRECTIVE =
+  'Clean raw camera footage with strictly no watermarks, no platform logos, no social media IDs or @usernames, and no on-screen text or UI overlays.';
+
 const MAX_INLINE_VIDEO_BYTES = 8 * 1024 * 1024;
 const INLINE_VIDEO_MIMES = new Set(['video/mp4', 'video/webm']);
 
@@ -622,14 +643,14 @@ export async function generateTikTokAdStoryboardWithGemini(params: {
   const buildPromptText = (hasReferenceVideo: boolean, refVideoNote: string): string => {
     const voiceRules = includeVoice
       ? [
-          `- IMPORTANT VIETNAMESE TIKTOK AUDIO: Every scene MUST include spoken Vietnamese audio inside "videoPrompt" using ${voiceOpt.promptDesc}.`,
-          '- Keep each scene\'s "narration" punchy & conversational (10-18 Vietnamese words) matching fast TikTok pacing within an 8-second clip.',
+          `- IMPORTANT VIETNAMESE AUDIO: Every scene MUST include spoken Vietnamese audio inside "videoPrompt" using ${voiceOpt.promptDesc}.`,
+          '- Keep each scene\'s "narration" punchy & conversational (10-18 Vietnamese words) matching brisk short-form pacing within an 8-second clip.',
           voiceStyle === 'vn-character-dialogue'
             ? `- In every scene's "videoPrompt", end with: Audio: The character speaks directly to camera in natural energetic Vietnamese (${voiceOpt.promptDesc}) with accurate lip-sync: "<exact Vietnamese narration text>". Subtle crisp product foley / room ambience, no English speech.`
-            : `- In every scene's "videoPrompt", end with: Audio: Energetic natural Vietnamese TikTok voiceover (${voiceOpt.promptDesc}) speaking in Vietnamese: "<exact Vietnamese narration text>". Subtle crisp product foley / ambient sound, no English speech.`,
+            : `- In every scene's "videoPrompt", end with: Audio: Energetic natural Vietnamese voiceover (${voiceOpt.promptDesc}) speaking in Vietnamese: "<exact Vietnamese narration text>". Subtle crisp product foley / ambient sound, no English speech.`,
         ]
       : [
-          '- Keep each scene\'s "narration" punchy (8-16 Vietnamese words) for TikTok on-screen subtitles.',
+          '- Keep each scene\'s "narration" punchy (8-16 Vietnamese words) for optional subtitles.',
           '- Focus "videoPrompt" on crisp ASMR/product foley sounds and natural visuals without spoken speech.',
         ];
 
@@ -640,7 +661,8 @@ export async function generateTikTokAdStoryboardWithGemini(params: {
           `- ${refVideoNote}`,
           '- Study the reference video\'s exact hook energy, shot framing, camera angles, cut cadence, lighting vibe, and storytelling rhythm.',
           '- NEVER copy the old actor/model or old product from the reference video.',
-          '- Recreate the winning TikTok ad structure and visual rhythm while 100% replacing the actor with OUR CHARACTER reference image(s) and replacing the advertised item with OUR PRODUCT reference image(s).',
+          '- COMPLETELY IGNORE AND NEVER COPY any platform watermarks, TikTok/Douyin logos, @usernames, creator IDs, burned-in captions, stickers, or app UI overlays visible in the reference video.',
+          '- Recreate only the clean camera work, pacing, and commercial structure while 100% replacing the actor with OUR CHARACTER reference image(s) and replacing the advertised item with OUR PRODUCT reference image(s).',
         ]
       : [];
 
@@ -648,44 +670,48 @@ export async function generateTikTokAdStoryboardWithGemini(params: {
       params.characterBlobs.length > 0 && params.productBlobs.length > 0
         ? 'Both CHARACTER and PRODUCT reference images are provided. Use "both" for scenes where the character holds/uses/presents the product (at least half the scenes including Demo and CTA), "product" for macro B-roll product detail shots, and "character" only if a hook/problem shot shows the character before revealing the product.'
         : params.productBlobs.length > 0
-          ? 'Only PRODUCT reference images are provided (no character reference photo). Design a consistent young Vietnamese TikTok creator in "stylePrompt", and use subjectFocus "product" on product-centric B-roll shots and "both" on creator-holding-product shots.'
+          ? 'Only PRODUCT reference images are provided (no character reference photo). Design a consistent young Vietnamese lifestyle reviewer in "stylePrompt", and use subjectFocus "product" on product-centric B-roll shots and "both" on reviewer-holding-product shots.'
           : params.characterBlobs.length > 0
             ? 'Only CHARACTER reference images are provided (no product photo). Describe the product consistently in "stylePrompt" from the brief, and use subjectFocus "both" or "character".'
-            : 'No reference images uploaded; define both a consistent Vietnamese TikTok creator and the exact product visuals in "stylePrompt".';
+            : 'No reference images uploaded; define both a consistent Vietnamese lifestyle reviewer and the exact product visuals in "stylePrompt".';
 
     return [
-      'You are a top Vietnamese TikTok Shop creative director & Google Flow (Imagen + Veo) AI commercial prompt engineer.',
+      'You are a top Vietnamese short-form commercial director & Google Flow (Imagen + Veo) AI prompt engineer.',
       `Create a high-converting ${sceneCount}-scene TikTok Product Ad storyboard in ${params.aspectRatio} framing.`,
       '',
       'PRODUCT & CAMPAIGN BRIEF:',
       `- Product Name: ${params.adBrief.productName.trim() || '(Identify accurately from the product reference image)'}`,
       `- Key Highlights / USP: ${params.adBrief.productHighlights.trim() || '(Infer strongest visible selling points from the product image)'}`,
-      `- TikTok Ad Format: ${formatOpt.label} — ${formatOpt.arcGuide}`,
+      `- Commercial Format: ${formatOpt.label} — ${formatOpt.arcGuide}`,
       `- Desired CTA: ${params.adBrief.ctaText.trim() || 'Bấm ngay giỏ hàng góc trái để săn ưu đãi!'}`,
       ...(params.extraNotes?.trim()
         ? [`- Extra Creator Notes: ${params.extraNotes.trim()}`]
         : []),
       ...refVideoSection,
       '',
+      'CRITICAL CLEAN-FOOTAGE & ZERO-WATERMARK RULES (MANDATORY):',
+      '- NEVER write the words "TikTok", "Douyin", "Reels", "Shorts", "social media UI", "watermark", or any "@username" / handle inside "stylePrompt", "imagePrompt", or "videoPrompt" — doing so causes AI image/video models to draw fake TikTok logos and @ID watermarks onto the footage!',
+      '- Always describe a 100% clean, unedited raw camera feed (photorealistic smartphone / commercial studio camera) with strictly ZERO watermarks, ZERO platform logos, ZERO account IDs/@handles, ZERO floating icons, and ZERO burned-in subtitles or UI overlays.',
+      '',
       'VISUAL CONSISTENCY & SUBJECT RULES:',
       `- ${subjectAvailabilityNote}`,
-      '- STRICT PHOTO REALISM & FIDELITY: Google Flow will receive the uploaded reference photos directly attached to the composer. Keep "stylePrompt" photorealistic authentic TikTok UGC smartphone / studio commercial photography (NEVER use 3D animation, Pixar, or cartoon styles unless explicitly requested by the user). Do NOT invent contradictory hair colors, outfits, facial changes, or altered brand names/logos that clash with the uploaded photos.',
-      '- In "stylePrompt", write an ultra-clear English Style Bible locking: (1) faithful appearance of the CHARACTER matching the uploaded character photo (face, hairstyle, age, natural skin tone, outfit), (2) faithful appearance of the PRODUCT matching the uploaded product photo (exact shape, colors, logo/label text, material, realistic hand-held size), and (3) authentic TikTok creator lighting/camera style (crisp smartphone UGC commercial aesthetic, vibrant natural light, vertical 9:16 composition).',
-      '- In every scene\'s "imagePrompt": write detailed English still-frame instructions for Google Flow Imagen. Explicitly describe how the character from the character photo holds/interacts with the exact product from the product photo (label facing camera, natural finger grip, realistic scale, zero distortion) when subjectFocus is "both", or sharp commercial macro composition when subjectFocus is "product". NO camera motion verbs in imagePrompt.',
-      '- In every scene\'s "videoPrompt": write detailed English 8-second motion/camera instructions for Google Flow Veo/Omni (natural TikTok handheld energy, smooth gesture presenting product to lens, realistic product physics) + Vietnamese Audio directive.',
+      '- STRICT PHOTO REALISM & FIDELITY: Google Flow will receive the uploaded reference photos directly attached to the composer. Keep "stylePrompt" photorealistic authentic handheld smartphone / studio commercial photography (NEVER use 3D animation, Pixar, or cartoon styles unless explicitly requested by the user). Do NOT invent contradictory hair colors, outfits, facial changes, or altered brand names/logos that clash with the uploaded photos.',
+      '- In "stylePrompt", write an ultra-clear English Style Bible locking: (1) faithful appearance of the CHARACTER matching the uploaded character photo (face, hairstyle, age, natural skin tone, outfit), (2) faithful appearance of the PRODUCT matching the uploaded product photo (exact shape, colors, logo/label text, material, realistic hand-held size), and (3) clean vertical 9:16 raw camera photography aesthetic with crisp natural lighting and NO watermarks/logos/usernames.',
+      '- In every scene\'s "imagePrompt": write detailed English still-frame instructions for Google Flow Imagen. Explicitly describe how the character from the character photo holds/interacts with the exact product from the product photo (label facing camera, natural finger grip, realistic scale, zero distortion) when subjectFocus is "both", or sharp commercial macro composition when subjectFocus is "product". NO camera motion verbs and NO platform names/watermarks/text overlays in imagePrompt.',
+      '- In every scene\'s "videoPrompt": write detailed English 8-second motion/camera instructions for Google Flow Veo/Omni (natural handheld commercial camera energy, smooth gesture presenting product to lens, realistic product physics, clean raw video with zero watermarks or @usernames) + Vietnamese Audio directive.',
       '',
       'Return ONLY valid JSON matching this exact schema:',
       '{',
-      '  "projectTitle": "string (catchy concise Vietnamese TikTok campaign title)",',
-      '  "stylePrompt": "string (English Visual Style Bible locking exact Character + exact Product + TikTok visual style)",',
+      '  "projectTitle": "string (catchy concise Vietnamese campaign title)",',
+      '  "stylePrompt": "string (English Visual Style Bible locking exact Character + exact Product + clean raw 9:16 camera style, ZERO mention of TikTok or watermarks)",',
       '  "scenes": [',
       '    {',
       '      "title": "string (concise Vietnamese scene title, e.g. Cảnh 1: Hook gây tò mò)",',
       '      "adBeat": "hook" | "problem" | "demo" | "benefit" | "cta",',
       '      "subjectFocus": "both" | "character" | "product",',
-      '      "imagePrompt": "string (detailed English still-frame prompt for Flow Imagen)",',
-      '      "videoPrompt": "string (detailed English 8-second motion prompt + Audio directive for Flow Veo)",',
-      '      "narration": "string (punchy natural Vietnamese TikTok spoken script/subtitle, 10-18 words)",',
+      '      "imagePrompt": "string (detailed English still-frame prompt for Flow Imagen, clean raw photo, ZERO platform logos/IDs)",',
+      '      "videoPrompt": "string (detailed English 8-second motion prompt + Audio directive for Flow Veo, clean raw video, ZERO platform logos/IDs)",',
+      '      "narration": "string (punchy natural Vietnamese spoken script/subtitle, 10-18 words)",',
       '      "transition": "cut" | "fade" | "dissolve"',
       '    }',
       '  ]',
@@ -693,7 +719,7 @@ export async function generateTikTokAdStoryboardWithGemini(params: {
       '',
       'Rules:',
       `- Output exactly ${sceneCount} scenes starting with a scroll-stopping "hook" and ending with a clear "cta" featuring the product prominently.`,
-      `- Frame all compositions cleanly for ${params.aspectRatio} vertical TikTok viewing (keep face and product in upper/center 65% safe area, away from bottom caption & TikTok Shop cart overlay).`,
+      `- Frame all compositions cleanly for ${params.aspectRatio} vertical full-frame viewing (keep face and product centered in upper/middle 65% of the frame, clean borderless raw camera video with no overlays).`,
       ...voiceRules,
     ].join('\n');
   };
@@ -840,15 +866,17 @@ export async function generateTikTokAdStoryboardWithGemini(params: {
       typeof raw.title === 'string' && raw.title.trim()
         ? raw.title.trim()
         : `Cảnh ${idx + 1}`;
-    const fallbackTopic = params.adBrief.productName.trim() || 'TikTok product showcase';
-    const imagePrompt =
+    const fallbackTopic = params.adBrief.productName.trim() || 'vertical commercial product showcase';
+    const imagePrompt = cleanVisualPromptOfWatermarks(
       typeof raw.imagePrompt === 'string' && raw.imagePrompt.trim()
         ? raw.imagePrompt.trim()
-        : fallbackTopic;
-    let videoPrompt =
+        : fallbackTopic
+    );
+    let videoPrompt = cleanVisualPromptOfWatermarks(
       typeof raw.videoPrompt === 'string' && raw.videoPrompt.trim()
         ? raw.videoPrompt.trim()
-        : imagePrompt;
+        : imagePrompt
+    );
     const narration = typeof raw.narration === 'string' ? raw.narration.trim() : '';
 
     if (includeVoice && narration) {
@@ -859,7 +887,7 @@ export async function generateTikTokAdStoryboardWithGemini(params: {
         const audioDirective =
           voiceStyle === 'vn-character-dialogue'
             ? `Audio: The character speaks clearly in natural Vietnamese (${voiceOpt.promptDesc}) with matching lip movement: "${narration}". Subtle ambient sound effects, no English speech.`
-            : `Audio: Energetic natural Vietnamese TikTok voiceover (${voiceOpt.promptDesc}) speaking in Vietnamese: "${narration}". Subtle ambient sound effects, no English speech.`;
+            : `Audio: Energetic natural Vietnamese voiceover (${voiceOpt.promptDesc}) speaking in Vietnamese: "${narration}". Subtle ambient sound effects, no English speech.`;
         videoPrompt = `${cleanBase}. ${audioDirective}`;
       }
     }
@@ -886,15 +914,23 @@ export async function generateTikTokAdStoryboardWithGemini(params: {
     };
   });
 
+  const cleanedStyleBase = cleanVisualPromptOfWatermarks(
+    typeof parsed.stylePrompt === 'string' ? parsed.stylePrompt.trim() : ''
+  );
+  const stylePrompt = cleanedStyleBase
+    ? /no watermarks|zero watermarks/i.test(cleanedStyleBase)
+      ? cleanedStyleBase
+      : `${cleanedStyleBase.replace(/\.+$/, '')}. ${NO_WATERMARK_DIRECTIVE}`
+    : NO_WATERMARK_DIRECTIVE;
+
   return {
     projectTitle:
       typeof parsed.projectTitle === 'string' && parsed.projectTitle.trim()
         ? parsed.projectTitle.trim()
         : params.adBrief.productName.trim()
-          ? `TikTok Ads — ${params.adBrief.productName.trim()}`
-          : 'Quảng cáo sản phẩm TikTok',
-    stylePrompt:
-      typeof parsed.stylePrompt === 'string' ? parsed.stylePrompt.trim() : '',
+          ? `Quảng cáo — ${params.adBrief.productName.trim()}`
+          : 'Video Quảng Cáo Sản Phẩm',
+    stylePrompt,
     scenes,
     usedModel: activeModel,
     videoAnalysisMode,

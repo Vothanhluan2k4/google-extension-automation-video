@@ -1874,10 +1874,18 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     }
 
     const roleHint = uploadedRefs ? buildReferenceRoleHint(refsToUpload) : '';
-    const promptWithHint = roleHint ? `${roleHint} ${req.prompt}` : req.prompt;
+    const cleanReqPrompt = req.prompt
+      .replace(/\b(?:tiktok|tik\s*tok|douyin)\b/gi, 'vertical short-form')
+      .replace(/(^|\s)@[a-zA-Z0-9_.-]{2,}/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    const noWatermarkSuffix = /no watermarks|zero watermarks/i.test(cleanReqPrompt)
+      ? ''
+      : ' Clean raw camera photo with strictly no watermarks, no social media logos, no @usernames, and no on-screen text overlays.';
+    const promptWithHint = `${roleHint ? `${roleHint} ` : ''}${cleanReqPrompt}${noWatermarkSuffix}`;
     const finalPrompt = switchedTab
       ? promptWithHint
-      : `Generate 1 single high-resolution ${req.aspectRatio} cinematic image immediately without asking follow-up questions or giving options. Use this exact scene description: ${promptWithHint}`;
+      : `Generate 1 single high-resolution ${req.aspectRatio} raw photograph immediately without asking follow-up questions or giving options. Use this exact scene description: ${promptWithHint}`;
 
     setPromptValue(promptBox, finalPrompt);
     await sleep(350);
@@ -2045,14 +2053,22 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       }
     }
 
-    const promptWithHint = roleHint ? `${roleHint} ${req.prompt}` : req.prompt;
+    const cleanVidPrompt = req.prompt
+      .replace(/\b(?:tiktok|tik\s*tok|douyin)\b/gi, 'vertical short-form')
+      .replace(/(^|\s)@[a-zA-Z0-9_.-]{2,}/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    const noWatermarkVidSuffix = /no watermarks|zero watermarks/i.test(cleanVidPrompt)
+      ? ''
+      : ' Clean raw camera footage with strictly no watermarks, no social media logos, and no @usernames.';
+    const promptWithHint = `${roleHint ? `${roleHint} ` : ''}${cleanVidPrompt}${noWatermarkVidSuffix}`;
     const finalPrompt = switchedTab
       ? promptWithHint
       : uploadedMedia
         ? req.mode === 'ingredients_to_video'
-          ? `Generate 1 single 8-second ${req.aspectRatio} video immediately using the attached character and product ingredient images without asking follow-up questions or giving options. Scene & motion: ${promptWithHint}`
-          : `Generate 1 single 8-second ${req.aspectRatio} cinematic video immediately animating the attached frame without asking follow-up questions or giving options. Motion & action: ${promptWithHint}`
-        : `Generate 1 single 8-second ${req.aspectRatio} cinematic video immediately without asking follow-up questions or giving options. Scene & motion: ${promptWithHint}`;
+          ? `Generate 1 single 8-second ${req.aspectRatio} raw video immediately using the attached character and product ingredient images without asking follow-up questions or giving options. Scene & motion: ${promptWithHint}`
+          : `Generate 1 single 8-second ${req.aspectRatio} raw video immediately animating the attached frame without asking follow-up questions or giving options. Motion & action: ${promptWithHint}`
+        : `Generate 1 single 8-second ${req.aspectRatio} raw video immediately without asking follow-up questions or giving options. Scene & motion: ${promptWithHint}`;
 
     setPromptValue(promptBox, finalPrompt);
     await sleep(350);
