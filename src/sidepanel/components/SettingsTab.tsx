@@ -4,6 +4,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Paperclip,
   RefreshCw,
   RotateCcw,
   Save,
@@ -26,19 +27,31 @@ import type {
   AppSettings,
   InspectDomResponse,
   SelectorConfig,
+  TestAttachmentResponse,
 } from '../../shared/types';
-import { openOrFocusFlowTab, queryFlowTab } from '../orchestrator';
+import {
+  openOrFocusFlowTab,
+  queryFlowTab,
+  testFlowImageAttachment,
+} from '../orchestrator';
 
 interface SettingsTabProps {
+  activeProjectId?: string;
   onToast: (msg: string) => void;
   onSettingsSaved?: (settings: AppSettings) => void;
 }
 
-export function SettingsTab({ onToast, onSettingsSaved }: SettingsTabProps) {
+export function SettingsTab({
+  activeProjectId,
+  onToast,
+  onSettingsSaved,
+}: SettingsTabProps) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [selectorsText, setSelectorsText] = useState('');
   const [inspectRes, setInspectRes] = useState<InspectDomResponse | null>(null);
   const [inspecting, setInspecting] = useState(false);
+  const [testingAttach, setTestingAttach] = useState(false);
+  const [attachRes, setAttachRes] = useState<TestAttachmentResponse | null>(null);
   const [showKey, setShowKey] = useState(false);
   const [testingKey, setTestingKey] = useState(false);
   const [loadingModels, setLoadingModels] = useState(false);
@@ -165,6 +178,17 @@ export function SettingsTab({ onToast, onSettingsSaved }: SettingsTabProps) {
       );
     } finally {
       setInspecting(false);
+    }
+  };
+
+  const handleTestAttach = async () => {
+    setTestingAttach(true);
+    setAttachRes(null);
+    try {
+      const res = await testFlowImageAttachment(activeProjectId);
+      setAttachRes(res);
+    } finally {
+      setTestingAttach(false);
     }
   };
 
@@ -325,19 +349,54 @@ export function SettingsTab({ onToast, onSettingsSaved }: SettingsTabProps) {
               Liệt kê các nút/ô nhập trên tab flow.google.com để chỉnh selector.
             </div>
           </div>
-          <button
-            onClick={() => void handleInspect()}
-            disabled={inspecting}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[11px] font-medium cursor-pointer shrink-0"
-          >
-            {inspecting ? (
-              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Search className="w-3.5 h-3.5" />
-            )}
-            <span>Quét DOM</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleTestAttach()}
+              disabled={testingAttach}
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#1A2032] hover:bg-[#242D46] border border-indigo-500/40 disabled:opacity-50 text-indigo-200 text-[11px] font-medium cursor-pointer"
+            >
+              {testingAttach ? (
+                <RefreshCw className="w-3 h-3 animate-spin" />
+              ) : (
+                <Paperclip className="w-3 h-3" />
+              )}
+              <span>Thử gắn ảnh</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleInspect()}
+              disabled={inspecting}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[11px] font-medium cursor-pointer"
+            >
+              {inspecting ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Search className="w-3.5 h-3.5" />
+              )}
+              <span>Quét DOM</span>
+            </button>
+          </div>
         </div>
+
+        {attachRes && (
+          <div
+            className={`rounded-lg px-2.5 py-2 border text-[11px] space-y-1 ${
+              attachRes.ok
+                ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                : 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+            }`}
+          >
+            <div>{attachRes.message}</div>
+            {attachRes.logs.length > 0 && (
+              <div className="text-[10px] font-mono text-slate-300/80 space-y-0.5 max-h-24 overflow-y-auto pt-1 border-t border-white/10">
+                {attachRes.logs.map((l, idx) => (
+                  <div key={idx}>{l}</div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {inspectRes && (
           <div className="space-y-1.5">

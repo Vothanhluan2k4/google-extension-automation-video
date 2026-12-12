@@ -45,6 +45,7 @@ import {
   ExtensionOrchestrator,
   openOrFocusFlowTab,
   queryFlowTab,
+  testFlowImageAttachment,
 } from './orchestrator';
 
 type TabKey = 'script' | 'storyboard' | 'export' | 'settings';
@@ -342,8 +343,36 @@ export default function App() {
           await deleteScene(old.id);
         }
       }
-      for (const sc of res.scenes) {
-        await createScene(activeProject.id, sc);
+      const useOriginalProductForBroll =
+        payload.adBrief.useOriginalProductForBroll !== false;
+      const firstProdMedia =
+        useOriginalProductForBroll && activeProject.productMediaIds[0]
+          ? await getMediaBlob(activeProject.productMediaIds[0])
+          : null;
+
+      let directProductCount = 0;
+      for (let idx = 0; idx < res.scenes.length; idx++) {
+        const sc = res.scenes[idx];
+        const canUseOriginalProduct =
+          Boolean(firstProdMedia) &&
+          sc.subjectFocus === 'product' &&
+          sc.mode !== 'ingredients_to_video' &&
+          sc.mode !== 'text_to_video' &&
+          !(sc.mode === 'chain_last_frame' && idx > 0);
+        if (canUseOriginalProduct && firstProdMedia) {
+          const copied = await saveMediaBlob(
+            firstProdMedia.blob,
+            `scene_${idx + 1}_product_original.png`
+          );
+          await createScene(activeProject.id, {
+            ...sc,
+            imageMediaId: copied.id,
+            status: 'IMAGE_READY',
+          });
+          directProductCount++;
+        } else {
+          await createScene(activeProject.id, sc);
+        }
       }
 
       setScenes(await listScenes(activeProject.id));
@@ -354,8 +383,12 @@ export default function App() {
           : res.videoAnalysisMode === 'keyframes'
             ? ' (đã trích khung hình video mẫu)'
             : '';
+      const prodNote =
+        directProductCount > 0
+          ? ` (${directProductCount} cảnh B-roll dùng ảnh SP gốc)`
+          : '';
       showToast(
-        `Đã tạo ${res.scenes.length} cảnh TikTok bằng Gemini Vision${vidNote}! Bấm "Tự Động Chạy Trọn Bộ" để xuất video.`
+        `Đã tạo ${res.scenes.length} cảnh TikTok bằng Gemini Vision${vidNote}${prodNote}!`
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
@@ -418,6 +451,7 @@ export default function App() {
             onSaveQuickGeminiKey={handleSaveQuickGeminiKey}
             onGenerateWithGemini={handleGenerateWithGemini}
             onGenerateTikTokAd={handleGenerateTikTokAd}
+            onTestFlowAttach={() => testFlowImageAttachment(activeProject.id)}
             onUpdateProject={handleUpdateProject}
             onUploadCharacters={async (files) => {
               const ids = [...activeProject.characterMediaIds];
@@ -493,6 +527,7 @@ export default function App() {
           <StoryboardTab
             scenes={scenes}
             aspectRatio={activeProject.aspectRatio}
+            hasProductImage={activeProject.productMediaIds.length > 0}
             activeSceneId={runStatus.activeSceneId}
             isBusy={isBusy}
             onAddScene={async () => {
@@ -556,11 +591,36 @@ export default function App() {
                 );
               }
             }}
+            onUseOriginalProductImage={async (sceneId) => {
+              const prodId = activeProject.productMediaIds[0];
+              if (!prodId) {
+                showToast('Chưa có ảnh Sản phẩm trong tab Kịch bản.');
+                return;
+              }
+              const prodMedia = await getMediaBlob(prodId);
+              if (!prodMedia) return;
+              const copied = await saveMediaBlob(
+                prodMedia.blob,
+                `scene_${sceneId}_product_original.png`
+              );
+              const updated = await updateScene(sceneId, {
+                imageMediaId: copied.id,
+                status: 'IMAGE_READY',
+                errorMessage: null,
+              });
+              if (updated) {
+                setScenes((prev) =>
+                  prev.map((s) => (s.id === sceneId ? updated : s))
+                );
+                showToast('Đã gán ảnh Sản phẩm gốc làm Keyframe cho cảnh này!');
+              }
+            }}
           />
         ) : tab === 'export' ? (
           <ExportTab project={activeProject} scenes={scenes} logs={logs} />
         ) : (
           <SettingsTab
+            activeProjectId={activeProject?.id}
             onToast={showToast}
             onSettingsSaved={(saved) => setSettings(saved)}
           />

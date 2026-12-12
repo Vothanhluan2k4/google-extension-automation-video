@@ -442,6 +442,10 @@ async function main() {
 
     const focusSelectCount = await page.locator('select[aria-label="Đối tượng tham chiếu"]').count();
     assert.equal(focusSelectCount, 3, 'Expected per-scene subjectFocus selector on all 3 TikTok scenes');
+    // Scene 2 has subjectFocus='product' -> useOriginalProductForBroll automatically sets keyframe IMAGE_READY (Ảnh 1/3)
+    await page.waitForSelector('text=Ảnh 1/3', { timeout: 5_000 });
+    const directProdBtnCount = await page.getByRole('button', { name: 'Dùng ảnh SP gốc' }).count();
+    assert.equal(directProdBtnCount, 3, 'Expected "Dùng ảnh SP gốc" button on Storyboard scene cards');
 
     // Run 1-click Full Auto in 9:16 TikTok mode and verify vertical assembled output
     await page.getByRole('button', { name: /Tự Động Chạy Trọn Bộ/ }).click();
@@ -892,6 +896,27 @@ async function main() {
       document.getElementById('flow-file-input').addEventListener('change', (e) => {
         const files = Array.from(e.target.files || []);
         window.__uploadedFilenames.push(files.map((f) => f.name));
+        const row = document.getElementById('attachments-row');
+        for (const f of files) {
+          const chip = document.createElement('div');
+          chip.className = 'attached-chip';
+          chip.style.cssText = 'position:relative;width:48px;height:48px;';
+          const thumb = document.createElement('img');
+          thumb.width = 44;
+          thumb.height = 44;
+          thumb.alt = f.name;
+          thumb.src =
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+          const rm = document.createElement('button');
+          rm.type = 'button';
+          rm.setAttribute('aria-label', 'Remove attachment');
+          rm.textContent = '×';
+          rm.style.cssText = 'width:16px;height:16px;';
+          rm.addEventListener('click', () => chip.remove());
+          chip.appendChild(thumb);
+          chip.appendChild(rm);
+          row.appendChild(chip);
+        }
       });
       document.getElementById('btn-send').addEventListener('click', () => {
         const promptEl = document.getElementById('flow-prompt');
@@ -1029,12 +1054,249 @@ async function main() {
       'Expected both character and product ingredient files uploaded for ingredients_to_video'
     );
     assert.ok(
-      multiRefRes.imgPromptSent.includes('character reference image') &&
-        multiRefRes.imgPromptSent.includes('product/object'),
-      'Expected role preservation hint in RUN_IMAGE prompt'
+      multiRefRes.imgPromptSent.includes('Image 1 shows the EXACT human character') &&
+        multiRefRes.imgPromptSent.includes('Image 2 shows the EXACT product'),
+      `Expected numbered Image 1 / Image 2 role preservation hint in RUN_IMAGE prompt, got: ${multiRefRes.imgPromptSent}`
     );
     console.log(
-      '7. Verified dist/content.js stale attachment cleanup, Character+Product upload, and Ingredients to Video mode'
+      '7. Verified dist/content.js stale attachment cleanup, verified DOM upload, numbered role prompt, and Ingredients to Video mode'
+    );
+
+    // 8. Verify 4-tier verified attachment strategies (Drag&Drop, Clipboard Paste, + Menu) + Strict Attachment Guard + Manual Resume reuse
+    const attachLayersPage = await context.newPage();
+    attachLayersPage.on('pageerror', (err) => pageErrors.push(err.message));
+    await attachLayersPage.setContent(`
+      <html><body>
+        <main id="gallery"></main>
+        <div id="composer" style="width:360px;height:420px;position:relative;display:flex;flex-direction:column;justify-content:space-between;">
+          <div id="attachments-row" style="display:flex;gap:8px;min-height:48px;"></div>
+          <textarea id="flow-prompt" placeholder="Bạn muốn tạo gì?" style="width:100%;height:260px;"></textarea>
+          <div id="composer-footer" style="display:flex;justify-content:space-between;align-items:center;">
+            <div id="btn-plus" role="button" tabindex="0" aria-label="Thêm ảnh" style="width:32px;height:32px;">+</div>
+            <div id="btn-send" role="button" tabindex="0" style="width:36px;height:36px;">→</div>
+          </div>
+        </div>
+        <div id="popup-menu" role="menu" style="display:none;position:fixed;bottom:80px;left:20px;">
+          <button id="menu-upload" role="menuitem" type="button">Tải ảnh từ thiết bị</button>
+        </div>
+      </body></html>
+    `);
+    await attachLayersPage.evaluate(() => {
+      const tinyPng =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      window.__mode = 'drop';
+      window.__sendClicks = 0;
+
+      const addThumbs = (files) => {
+        const row = document.getElementById('attachments-row');
+        for (const f of Array.from(files || [])) {
+          const chip = document.createElement('div');
+          chip.style.cssText = 'width:48px;height:48px;';
+          const img = document.createElement('img');
+          img.width = 44;
+          img.height = 44;
+          img.alt = f.name;
+          img.src = tinyPng;
+          const rm = document.createElement('button');
+          rm.type = 'button';
+          rm.setAttribute('aria-label', 'Remove attachment');
+          rm.textContent = '×';
+          rm.style.cssText = 'width:16px;height:16px;';
+          rm.addEventListener('click', () => chip.remove());
+          chip.appendChild(img);
+          chip.appendChild(rm);
+          row.appendChild(chip);
+        }
+      };
+
+      document.getElementById('composer').addEventListener('drop', (e) => {
+        if (window.__mode !== 'drop') return;
+        e.preventDefault();
+        addThumbs(e.dataTransfer?.files);
+      });
+      document.getElementById('flow-prompt').addEventListener('paste', (e) => {
+        if (window.__mode !== 'paste') return;
+        e.preventDefault();
+        addThumbs(e.clipboardData?.files);
+      });
+      document.getElementById('btn-plus').addEventListener('click', () => {
+        if (window.__mode !== 'menu') return;
+        document.getElementById('popup-menu').style.display = 'block';
+      });
+      document.getElementById('menu-upload').addEventListener('click', () => {
+        if (window.__mode !== 'menu') return;
+        document.getElementById('popup-menu').style.display = 'none';
+        let inp = document.getElementById('dynamic-file-input');
+        if (!inp) {
+          inp = document.createElement('input');
+          inp.id = 'dynamic-file-input';
+          inp.type = 'file';
+          inp.multiple = true;
+          inp.style.display = 'none';
+          inp.addEventListener('change', (ev) => addThumbs(ev.target.files));
+          document.getElementById('composer').appendChild(inp);
+        }
+      });
+      document.getElementById('btn-send').addEventListener('click', () => {
+        window.__sendClicks++;
+        const promptEl = document.getElementById('flow-prompt');
+        promptEl.value = '';
+        const canvas = document.createElement('canvas');
+        canvas.width = 256;
+        canvas.height = 440;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#10b981';
+        ctx.fillRect(0, 0, 256, 440);
+        const img = document.createElement('img');
+        img.src = canvas.toDataURL('image/png');
+        document.getElementById('gallery').appendChild(img);
+      });
+
+      window.__addManualThumbs = () =>
+        addThumbs([{ name: 'character_1.png' }, { name: 'product_1.png' }]);
+
+      window.chrome = {
+        runtime: {
+          sendMessage: () => Promise.resolve({ ok: true }),
+          onMessage: {
+            addListener(fn) {
+              window.__testOnMsg = fn;
+            },
+          },
+          onConnect: {
+            addListener(fn) {
+              window.__testOnConnect = fn;
+            },
+          },
+        },
+      };
+    });
+    await attachLayersPage.addScriptTag({ path: path.join(DIST_DIR, 'content.js') });
+
+    const layersRes = await attachLayersPage.evaluate(async () => {
+      const tinyPng =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      const files = [
+        { dataUrl: tinyPng, filename: 'character_1.png', role: 'character' },
+        { dataUrl: tinyPng, filename: 'product_1.png', role: 'product' },
+      ];
+      const selectors = {
+        flowUrl: 'https://flow.google.com/?pli=1',
+        newProjectButton: [],
+        imageModeTab: [],
+        videoModeTab: [],
+        framesToVideoTab: [],
+        ingredientsTab: [],
+        promptTextarea: ['textarea[placeholder*="Bạn muốn tạo gì" i]'],
+        attachButton: ['[role="button"][aria-label*="Thêm" i]'],
+        fileUploadInput: ['input[type="file"]'],
+        aspectRatioButton: [],
+        aspect16x9Option: [],
+        aspect9x16Option: [],
+        generateButton: ['#btn-send'],
+        generatingIndicator: [],
+        latestResultMedia: ['video[src]', 'main img'],
+        downloadButton: [],
+        errorToast: [],
+      };
+
+      const callTestAttach = () =>
+        new Promise((resolve) => {
+          window.__testOnMsg({ type: 'TEST_ATTACH_FILES', files, selectors }, {}, resolve);
+        });
+
+      const sendImage = (requestId) =>
+        new Promise((resolve) => {
+          const port = {
+            name: 'flow-automation',
+            onMessage: {
+              addListener(cb) {
+                port._onMessage = cb;
+              },
+            },
+            postMessage(ev) {
+              if (ev.type === 'DONE' || ev.type === 'ERROR' || ev.type === 'PAUSE_FOR_USER') {
+                resolve(ev);
+              }
+            },
+          };
+          window.__testOnConnect(port);
+          port._onMessage({
+            type: 'RUN_IMAGE',
+            requestId,
+            prompt: 'Strict guard test prompt for TikTok ad',
+            aspectRatio: '9:16',
+            subjectFocus: 'both',
+            referenceDataUrls: files,
+            timeoutMs: 10000,
+            selectors,
+          });
+        });
+
+      // 8a: Tier 1 Drag & Drop
+      window.__mode = 'drop';
+      const dropRes = await callTestAttach();
+
+      // 8b: Tier 2 Clipboard Paste
+      window.__mode = 'paste';
+      const pasteRes = await callTestAttach();
+
+      // 8c: Tier 4 '+' role=button -> Upload menu -> dynamic file input
+      window.__mode = 'menu';
+      const menuRes = await callTestAttach();
+
+      // 8d: Strict Attachment Guard (page rejects all 4 strategies -> MUST PAUSE_FOR_USER & 0 sendClicks)
+      document.getElementById('dynamic-file-input')?.remove();
+      window.__mode = 'reject-all';
+      window.__sendClicks = 0;
+      const guardEv = await sendImage('strict-guard-1');
+      const sendsAfterGuard = window.__sendClicks;
+
+      // 8e: User manually attaches images on Flow then clicks Resume -> MUST preserve & succeed!
+      window.__addManualThumbs();
+      const resumeEv = await sendImage('strict-guard-2');
+
+      return {
+        dropRes,
+        pasteRes,
+        menuRes,
+        guardEv,
+        sendsAfterGuard,
+        resumeEv,
+        finalSends: window.__sendClicks,
+      };
+    });
+
+    assert.equal(layersRes.dropRes.ok, true, `Expected Drag&Drop ok: ${JSON.stringify(layersRes.dropRes)}`);
+    assert.equal(layersRes.dropRes.strategy, 'drag-and-drop');
+    assert.equal(layersRes.dropRes.addedCount, 2);
+
+    assert.equal(layersRes.pasteRes.ok, true, `Expected Clipboard Paste ok: ${JSON.stringify(layersRes.pasteRes)}`);
+    assert.equal(layersRes.pasteRes.strategy, 'clipboard-paste');
+    assert.equal(layersRes.pasteRes.addedCount, 2);
+
+    assert.equal(layersRes.menuRes.ok, true, `Expected + Menu Upload ok: ${JSON.stringify(layersRes.menuRes)}`);
+    assert.equal(layersRes.menuRes.strategy, 'attach-button-hook');
+    assert.equal(layersRes.menuRes.addedCount, 2);
+
+    assert.equal(
+      layersRes.guardEv.type,
+      'PAUSE_FOR_USER',
+      `Strict Attachment Guard MUST pause instead of sending text-only prompt, got ${JSON.stringify(layersRes.guardEv)}`
+    );
+    assert.equal(
+      layersRes.sendsAfterGuard,
+      0,
+      'Strict Attachment Guard MUST NEVER click Send when images failed to attach'
+    );
+    assert.equal(
+      layersRes.resumeEv.type,
+      'DONE',
+      `Manual Resume reuse MUST keep user-attached images and succeed, got ${JSON.stringify(layersRes.resumeEv)}`
+    );
+    assert.equal(layersRes.finalSends, 1);
+    console.log(
+      '8. Verified 4-tier verified attachment engine (Drop, Paste, + Menu/Hook), Strict Attachment Guard (0 wasted sends), and Manual Resume reuse!'
     );
 
     assert.equal(pageErrors.length, 0, `Page errors detected: ${pageErrors.join('; ')}`);

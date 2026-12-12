@@ -229,6 +229,164 @@ async function dispatchTrustedEnter(
   }
 }
 
+async function armFileInputHook(
+  tabId: number,
+  files: Array<{ dataUrl: string; filename: string }>
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      args: [files],
+      func: (filesPayload: Array<{ dataUrl: string; filename: string }>) => {
+        const w = window as unknown as {
+          __FLOW_ORIG_INPUT_CLICK__?: typeof HTMLInputElement.prototype.click;
+          __FLOW_ORIG_INPUT_PICKER__?: (() => void) | undefined;
+          __FLOW_HOOK_TIMER__?: number;
+          __FLOW_HOOK_DISARM__?: () => void;
+          __FLOW_HOOK_INJECTED_COUNT__?: number;
+        };
+
+        if (typeof w.__FLOW_HOOK_DISARM__ === 'function') {
+          w.__FLOW_HOOK_DISARM__();
+        }
+
+        const origClick =
+          w.__FLOW_ORIG_INPUT_CLICK__ ?? HTMLInputElement.prototype.click;
+        const origPicker =
+          w.__FLOW_ORIG_INPUT_PICKER__ ??
+          (HTMLInputElement.prototype as unknown as { showPicker?: () => void })
+            .showPicker;
+        w.__FLOW_ORIG_INPUT_CLICK__ = origClick;
+        w.__FLOW_ORIG_INPUT_PICKER__ = origPicker;
+        w.__FLOW_HOOK_INJECTED_COUNT__ = 0;
+
+        const remaining = [...filesPayload];
+
+        const disarm = () => {
+          if (w.__FLOW_HOOK_TIMER__) {
+            clearTimeout(w.__FLOW_HOOK_TIMER__);
+            w.__FLOW_HOOK_TIMER__ = undefined;
+          }
+          if (w.__FLOW_ORIG_INPUT_CLICK__) {
+            HTMLInputElement.prototype.click = w.__FLOW_ORIG_INPUT_CLICK__;
+          }
+          if (w.__FLOW_ORIG_INPUT_PICKER__) {
+            (
+              HTMLInputElement.prototype as unknown as { showPicker?: () => void }
+            ).showPicker = w.__FLOW_ORIG_INPUT_PICKER__;
+          }
+          w.__FLOW_HOOK_DISARM__ = undefined;
+        };
+        w.__FLOW_HOOK_DISARM__ = disarm;
+
+        const dataUrlToFile = (dataUrl: string, filename: string): File => {
+          const comma = dataUrl.indexOf(',');
+          const meta = comma >= 0 ? dataUrl.slice(0, comma) : '';
+          const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+          const mimeMatch = meta.match(/data:([^;]+)/i);
+          const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          return new File([bytes], filename, { type: mime });
+        };
+
+        const injectIntoInput = (input: HTMLInputElement) => {
+          const toInject = input.multiple
+            ? remaining.splice(0)
+            : remaining.splice(0, 1);
+          if (toInject.length === 0) return;
+
+          const dt = new DataTransfer();
+          for (const item of toInject) {
+            dt.items.add(dataUrlToFile(item.dataUrl, item.filename));
+          }
+          const filesSetter = Object.getOwnPropertyDescriptor(
+            HTMLInputElement.prototype,
+            'files'
+          )?.set;
+          if (filesSetter) {
+            filesSetter.call(input, dt.files);
+          } else {
+            input.files = dt.files;
+          }
+          const tracker = (
+            input as unknown as {
+              _valueTracker?: { setValue?: (v: string) => void };
+            }
+          )._valueTracker;
+          if (tracker && typeof tracker.setValue === 'function') {
+            tracker.setValue('');
+          }
+          input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+          w.__FLOW_HOOK_INJECTED_COUNT__ =
+            (w.__FLOW_HOOK_INJECTED_COUNT__ ?? 0) + toInject.length;
+
+          if (remaining.length === 0) {
+            disarm();
+          }
+        };
+
+        HTMLInputElement.prototype.click = function (this: HTMLInputElement) {
+          if (this && this.type === 'file' && remaining.length > 0) {
+            injectIntoInput(this);
+            return;
+          }
+          return origClick.apply(this);
+        };
+
+        if (origPicker) {
+          (
+            HTMLInputElement.prototype as unknown as { showPicker?: () => void }
+          ).showPicker = function (this: HTMLInputElement) {
+            if (this && this.type === 'file' && remaining.length > 0) {
+              injectIntoInput(this);
+              return;
+            }
+            return origPicker.apply(this);
+          };
+        }
+
+        w.__FLOW_HOOK_TIMER__ = window.setTimeout(disarm, 10000);
+      },
+    });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function disarmFileInputHook(
+  tabId: number
+): Promise<{ ok: boolean; injectedCount: number }> {
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: () => {
+        const w = window as unknown as {
+          __FLOW_HOOK_DISARM__?: () => void;
+          __FLOW_HOOK_INJECTED_COUNT__?: number;
+        };
+        const count = w.__FLOW_HOOK_INJECTED_COUNT__ ?? 0;
+        if (typeof w.__FLOW_HOOK_DISARM__ === 'function') {
+          w.__FLOW_HOOK_DISARM__();
+        }
+        return count;
+      },
+    });
+    const injectedCount = Number(results?.[0]?.result ?? 0);
+    return { ok: true, injectedCount };
+  } catch {
+    return { ok: false, injectedCount: 0 };
+  }
+}
+
 function arrayBufferToBase64(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
   const chunkSize = 0x8000;
@@ -341,6 +499,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'BG_FETCH_MEDIA_URL' && typeof msg.url === 'string') {
     void fetchMediaUrlInBackground(msg.url).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'BG_ARM_FILE_INPUT_HOOK' && Array.isArray(msg.files)) {
+    const tabId = sender.tab?.id ?? msg.tabId;
+    if (typeof tabId !== 'number') {
+      sendResponse({ ok: false, error: 'Missing tabId' });
+      return false;
+    }
+    void armFileInputHook(
+      tabId,
+      msg.files as Array<{ dataUrl: string; filename: string }>
+    ).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'BG_DISARM_FILE_INPUT_HOOK') {
+    const tabId = sender.tab?.id ?? msg.tabId;
+    if (typeof tabId !== 'number') {
+      sendResponse({ ok: false, injectedCount: 0 });
+      return false;
+    }
+    void disarmFileInputHook(tabId).then(sendResponse);
     return true;
   }
 

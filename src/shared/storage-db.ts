@@ -13,6 +13,7 @@ export const DEFAULT_AD_BRIEF: TikTokAdBrief = {
   productHighlights: '',
   ctaText: 'Bấm ngay giỏ hàng góc trái đang có ưu đãi!',
   adFormat: 'ugc-review',
+  useOriginalProductForBroll: true,
 };
 
 const DB_NAME = 'flowstudio-ext-db';

@@ -8,6 +8,7 @@ import type {
   PortVideoRequest,
   ReferenceMediaPayload,
   SelectorConfig,
+  TestAttachmentResponse,
 } from '../shared/types';
 
 declare global {
@@ -148,22 +149,54 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     }
   }
 
+  function dataUrlToFile(dataUrl: string, filename: string): File {
+    const commaIdx = dataUrl.indexOf(',');
+    const meta = commaIdx >= 0 ? dataUrl.slice(0, commaIdx) : '';
+    const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+    const mimeMatch = meta.match(/data:([^;]+)/i);
+    const mimeType = mimeMatch ? mimeMatch[1] : 'image/png';
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new File([bytes], filename, { type: mimeType });
+  }
+
+  function buildDataTransfer(
+    filesData: Array<{ dataUrl: string; filename: string }>
+  ): DataTransfer {
+    const dt = new DataTransfer();
+    for (const item of filesData) {
+      dt.items.add(dataUrlToFile(item.dataUrl, item.filename));
+    }
+    return dt;
+  }
+
   async function uploadDataUrlsToInput(
     inputEl: HTMLInputElement,
     filesData: Array<{ dataUrl: string; filename: string }>
   ): Promise<void> {
-    const dt = new DataTransfer();
-    for (const item of filesData) {
-      const res = await fetch(item.dataUrl);
-      const blob = await res.blob();
-      const file = new File([blob], item.filename, {
-        type: blob.type || 'image/png',
-      });
-      dt.items.add(file);
+    const dt = buildDataTransfer(filesData);
+    const filesSetter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'files'
+    )?.set;
+    if (filesSetter) {
+      filesSetter.call(inputEl, dt.files);
+    } else {
+      inputEl.files = dt.files;
     }
-    inputEl.files = dt.files;
-    inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+    const tracker = (
+      inputEl as unknown as {
+        _valueTracker?: { setValue?: (v: string) => void };
+      }
+    )._valueTracker;
+    if (tracker && typeof tracker.setValue === 'function') {
+      tracker.setValue('');
+    }
+    inputEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    inputEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
   }
 
   function getMediaElementSrc(el: Element): string {
@@ -421,62 +454,278 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     return null;
   }
 
-  async function tryFindOrOpenFileInput(
+  function findAttachButton(
     promptBox: HTMLElement | null,
     selectors: SelectorConfig
-  ): Promise<HTMLInputElement | null> {
-    const existing = findFirstAttached(selectors.fileUploadInput) as HTMLInputElement | null;
-    if (existing) return existing;
-
-    let attachBtn: HTMLElement | null = null;
+  ): HTMLElement | null {
     if (promptBox) {
-      const container = findComposerContainer(promptBox);
-      const buttons = Array.from(container.querySelectorAll('button')).filter((btn) =>
-        isElementVisible(btn)
+      const scope = getComposerAttachmentScope(promptBox);
+      const buttons = queryAllDeep(scope, 'button, [role="button"]').filter(
+        (btn) =>
+          btn !== promptBox &&
+          !btn.contains(promptBox) &&
+          isElementVisible(btn) &&
+          !isElementDisabled(btn)
       );
-      attachBtn =
-        (buttons.find((btn) => {
-          const text = (btn.innerText || btn.textContent || '').trim();
-          const label = (btn.getAttribute('aria-label') || '').toLowerCase();
-          return (
-            text === '+' ||
-            /attach|upload|add|thêm|đính kèm|tải lên/i.test(label)
-          );
-        }) as HTMLElement | undefined) ?? null;
 
-      if (!attachBtn) {
-        const bottomButtons = buttons.filter((btn) => {
-          const text = (btn.innerText || btn.textContent || '').trim();
-          const label = (btn.getAttribute('aria-label') || '').toLowerCase();
-          if (text === '×' || text === '✕' || /clear|close|xóa|đóng/i.test(label)) {
-            return false;
-          }
-          return true;
+      const explicitMatch = buttons.find((btn) => {
+        const text = ((btn as HTMLElement).innerText || btn.textContent || '')
+          .trim()
+          .toLowerCase();
+        const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+        const title = (btn.getAttribute('title') || '').toLowerCase();
+        const combined = `${label} ${title}`;
+        if (
+          text === '×' ||
+          text === '✕' ||
+          text === 'x' ||
+          text === '→' ||
+          /clear|close|remove|delete|send|submit|gửi|xóa|đóng|gỡ/i.test(combined)
+        ) {
+          return false;
+        }
+        return (
+          text === '+' ||
+          text === 'add' ||
+          text === 'add_photo_alternate' ||
+          text === 'attach_file' ||
+          text === 'upload' ||
+          text === 'photo_library' ||
+          /attach|upload|add|image|photo|media|ingredient|frame|thêm|đính kèm|tải lên|ảnh/i.test(
+            combined
+          )
+        );
+      });
+      if (explicitMatch) return explicitMatch as HTMLElement;
+
+      // Fallback: bottom-left button in composer footer (opposite of bottom-right send button)
+      const promptRect = promptBox.getBoundingClientRect();
+      const footerBtns = buttons.filter((btn) => {
+        const text = ((btn as HTMLElement).innerText || btn.textContent || '').trim();
+        const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+        if (
+          text === '×' ||
+          text === '✕' ||
+          text === '→' ||
+          /clear|close|remove|delete|send|submit|gửi|xóa|đóng/i.test(label)
+        ) {
+          return false;
+        }
+        const r = btn.getBoundingClientRect();
+        return (
+          r.top >= promptRect.bottom - 72 &&
+          r.top <= promptRect.bottom + 180 &&
+          r.width >= 20 &&
+          r.width <= 160 &&
+          r.height >= 20 &&
+          r.height <= 80
+        );
+      });
+      if (footerBtns.length >= 2) {
+        footerBtns.sort((a, b) => {
+          const ra = a.getBoundingClientRect();
+          const rb = b.getBoundingClientRect();
+          const rowDiff = Math.round(rb.bottom / 24) - Math.round(ra.bottom / 24);
+          if (rowDiff !== 0) return rowDiff;
+          return ra.left - rb.left;
         });
-        if (bottomButtons.length >= 2) {
-          bottomButtons.sort((a, b) => {
-            const ra = a.getBoundingClientRect();
-            const rb = b.getBoundingClientRect();
-            const rowDiff = Math.round(rb.bottom / 24) - Math.round(ra.bottom / 24);
-            if (rowDiff !== 0) return rowDiff;
-            return ra.left - rb.left;
-          });
-          attachBtn = bottomButtons[0] as HTMLElement;
+        return footerBtns[0] as HTMLElement;
+      }
+    }
+
+    if (selectors.attachButton?.length) {
+      for (const sel of selectors.attachButton) {
+        const match = querySelectorWithHasText(sel).find(
+          (el) => isElementVisible(el) && !isElementDisabled(el)
+        );
+        if (match) return match as HTMLElement;
+      }
+    }
+    return null;
+  }
+
+  function findUploadMenuOption(prevVisibleEls: WeakSet<Element>): HTMLElement | null {
+    const candidates = queryAllDeep(
+      document,
+      '[role="menuitem"], [role="option"], [role="menu"] button, [role="dialog"] button, [role="listbox"] [role="button"], button, [role="button"]'
+    );
+    const newlyOpened: HTMLElement[] = [];
+    const anyVisible: HTMLElement[] = [];
+
+    for (const el of candidates) {
+      if (!isElementVisible(el) || isElementDisabled(el)) continue;
+      const text = ((el as HTMLElement).innerText || el.textContent || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const label = (el.getAttribute('aria-label') || '').trim();
+      const combined = `${text} ${label}`.toLowerCase();
+      if (!combined || combined.length > 80) continue;
+      if (/cancel|hủy|close|đóng|delete|xóa|remove|gỡ/i.test(combined)) continue;
+
+      if (
+        /upload|from device|from computer|from local|add media|add image|add photo|tải lên|tải ảnh|từ thiết bị|từ máy|chọn tệp|thêm ảnh|thêm tệp/i.test(
+          combined
+        )
+      ) {
+        if (!prevVisibleEls.has(el)) {
+          newlyOpened.push(el as HTMLElement);
+        } else {
+          anyVisible.push(el as HTMLElement);
         }
       }
     }
 
-    if (!attachBtn && selectors.attachButton?.length) {
-      attachBtn = await findFirstVisible(selectors.attachButton, 1000);
-    }
-
-    if (attachBtn) {
-      attachBtn.click();
-      await sleep(600);
-      return findFirstAttached(selectors.fileUploadInput) as HTMLInputElement | null;
-    }
-
+    if (newlyOpened.length > 0) return newlyOpened[0];
+    if (anyVisible.length > 0) return anyVisible[0];
     return null;
+  }
+
+  function findFileInputsPrioritized(
+    promptBox: HTMLElement | null,
+    selectors: SelectorConfig
+  ): HTMLInputElement[] {
+    const seen = new Set<HTMLInputElement>();
+    const out: HTMLInputElement[] = [];
+
+    const addIfValid = (el: Element | null) => {
+      if (!el || el.tagName.toLowerCase() !== 'input') return;
+      const inp = el as HTMLInputElement;
+      if (inp.type !== 'file' || inp.disabled || seen.has(inp)) return;
+      seen.add(inp);
+      out.push(inp);
+    };
+
+    if (promptBox) {
+      const scope = getComposerAttachmentScope(promptBox);
+      for (const el of queryAllDeep(scope, 'input[type="file"]')) {
+        addIfValid(el);
+      }
+    }
+    for (const sel of selectors.fileUploadInput) {
+      for (const el of querySelectorWithHasText(sel)) {
+        addIfValid(el);
+      }
+    }
+    for (const el of queryAllDeep(document, 'input[type="file"]')) {
+      addIfValid(el);
+    }
+
+    // Prefer inputs accepting image/*
+    out.sort((a, b) => {
+      const aImg = /image/i.test(a.accept || '') ? 1 : 0;
+      const bImg = /image/i.test(b.accept || '') ? 1 : 0;
+      return bImg - aImg;
+    });
+    return out;
+  }
+
+  function getComposerAttachmentScope(promptBox: HTMLElement): HTMLElement {
+    const base = findComposerContainer(promptBox);
+    let scope = base;
+    let curr: HTMLElement | null = base;
+    for (let depth = 0; depth < 2; depth++) {
+      const parent = getParentOrShadowHost(curr);
+      if (!parent || parent === document.body || parent === document.documentElement) break;
+      const tag = parent.tagName.toLowerCase();
+      if (tag === 'main') break;
+      if (parent.querySelector('main')) break;
+      const rect = parent.getBoundingClientRect();
+      if (rect.width > 0 && rect.width <= 1150 && rect.height > 0 && rect.height <= 680) {
+        scope = parent;
+        curr = parent;
+      } else {
+        break;
+      }
+    }
+    return scope;
+  }
+
+  function listComposerAttachmentNodes(promptBox: HTMLElement): Element[] {
+    const scope = getComposerAttachmentScope(promptBox);
+    const out: Element[] = [];
+    const seen = new Set<Element>();
+
+    const imgs = queryAllDeep(scope, 'img');
+    for (const img of imgs) {
+      if (promptBox.contains(img) || !isElementVisible(img)) continue;
+      const src = (img as HTMLImageElement).currentSrc || img.getAttribute('src') || '';
+      if (src.startsWith('data:image/svg')) continue;
+      const r = img.getBoundingClientRect();
+      if (r.width >= 16 && r.width <= 220 && r.height >= 16 && r.height <= 220) {
+        seen.add(img);
+        out.push(img);
+      }
+    }
+
+    const canvases = queryAllDeep(scope, 'canvas');
+    for (const cv of canvases) {
+      if (promptBox.contains(cv) || !isElementVisible(cv)) continue;
+      const r = cv.getBoundingClientRect();
+      if (r.width >= 20 && r.width <= 220 && r.height >= 20 && r.height <= 220) {
+        seen.add(cv);
+        out.push(cv);
+      }
+    }
+
+    const chips = queryAllDeep(
+      scope,
+      '[data-testid*="attachment" i], [data-testid*="ingredient" i], [data-testid*="frame-preview" i], [data-testid*="media-chip" i]'
+    );
+    for (const chip of chips) {
+      if (promptBox.contains(chip) || !isElementVisible(chip) || seen.has(chip)) continue;
+      const alreadyCountedChild = out.some((n) => chip.contains(n));
+      if (!alreadyCountedChild) {
+        seen.add(chip);
+        out.push(chip);
+      }
+    }
+
+    return out;
+  }
+
+  function countComposerAttachmentThumbs(promptBox: HTMLElement): number {
+    return listComposerAttachmentNodes(promptBox).length;
+  }
+
+  function isComposerUploading(promptBox: HTMLElement): boolean {
+    const scope = getComposerAttachmentScope(promptBox);
+    const busyNodes = queryAllDeep(
+      scope,
+      '[role="progressbar"], [aria-busy="true"], [data-testid*="uploading" i]'
+    );
+    return busyNodes.some((el) => isElementVisible(el));
+  }
+
+  async function waitForAttachmentUploadIdle(
+    promptBox: HTMLElement,
+    timeoutMs = 12000
+  ): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    await sleep(300);
+    while (Date.now() < deadline) {
+      if (!isComposerUploading(promptBox)) {
+        return;
+      }
+      await sleep(350);
+    }
+  }
+
+  async function waitForAttachmentCount(
+    promptBox: HTMLElement,
+    minExpectedCount: number,
+    timeoutMs = 2600
+  ): Promise<number> {
+    const deadline = Date.now() + timeoutMs;
+    let latest = countComposerAttachmentThumbs(promptBox);
+    while (Date.now() < deadline) {
+      latest = countComposerAttachmentThumbs(promptBox);
+      if (latest >= minExpectedCount) {
+        await waitForAttachmentUploadIdle(promptBox, 12000);
+        return countComposerAttachmentThumbs(promptBox);
+      }
+      await sleep(200);
+    }
+    return countComposerAttachmentThumbs(promptBox);
   }
 
   function dismissPreviewModalIfNeeded(promptBox: HTMLElement | null): void {
@@ -1099,23 +1348,30 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     throw new Error('__PAUSED__');
   }
 
+  let lastPausedAttachKey: string | null = null;
+
+  interface VerifiedAttachResult {
+    ok: boolean;
+    strategy?: string;
+    beforeCount: number;
+    afterCount: number;
+    addedCount: number;
+    expectedCount: number;
+  }
+
   async function clearComposerAttachments(
     promptBox: HTMLElement | null,
     postEvent: (ev: PortEvent) => void
   ): Promise<void> {
     if (!promptBox) return;
-    const container = findComposerContainer(promptBox);
-    const thumbImgs = queryAllDeep(container, 'img').filter((img) => {
-      if (!isElementVisible(img)) return false;
-      const r = img.getBoundingClientRect();
-      return r.width > 0 && r.width <= 180 && r.height > 0 && r.height <= 180;
-    });
-    if (thumbImgs.length === 0) return;
+    const scope = getComposerAttachmentScope(promptBox);
+    const thumbNodes = listComposerAttachmentNodes(promptBox);
+    if (thumbNodes.length === 0) return;
 
     const clicked = new Set<Element>();
-    for (const img of thumbImgs) {
-      let chip: HTMLElement | null = img.parentElement;
-      for (let depth = 0; depth < 3 && chip && chip !== container; depth++) {
+    for (const node of thumbNodes) {
+      let chip: HTMLElement | null = node.parentElement;
+      for (let depth = 0; depth < 3 && chip && chip !== scope; depth++) {
         if (chip.contains(promptBox)) break;
         const removeBtns = queryAllDeep(chip, 'button, [role="button"]').filter((btn) => {
           if (clicked.has(btn) || !isElementVisible(btn) || isElementDisabled(btn)) {
@@ -1154,49 +1410,384 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     }
   }
 
-  async function uploadMediaFilesToComposer(
+  function dispatchSyntheticDrop(
+    target: Element,
+    filesData: Array<{ dataUrl: string; filename: string }>
+  ): void {
+    const dt = buildDataTransfer(filesData);
+    for (const type of ['dragenter', 'dragover', 'drop'] as const) {
+      const ev = new DragEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        dataTransfer: dt,
+      });
+      target.dispatchEvent(ev);
+    }
+  }
+
+  function dispatchSyntheticPaste(
+    target: HTMLElement,
+    filesData: Array<{ dataUrl: string; filename: string }>
+  ): void {
+    target.focus();
+    const dt = buildDataTransfer(filesData);
+    const ev = new ClipboardEvent('paste', {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      clipboardData: dt,
+    });
+    target.dispatchEvent(ev);
+  }
+
+  async function tryAttachViaDrop(
+    promptBox: HTMLElement,
+    filesData: Array<{ dataUrl: string; filename: string }>,
+    beforeCount: number
+  ): Promise<number> {
+    const scope = getComposerAttachmentScope(promptBox);
+    const mainEl = document.querySelector('main');
+    const targets: Element[] = [promptBox];
+    if (scope !== promptBox) targets.push(scope);
+    if (mainEl && !targets.includes(mainEl)) targets.push(mainEl);
+
+    for (const target of targets) {
+      dispatchSyntheticDrop(target, filesData);
+      const after = await waitForAttachmentCount(promptBox, beforeCount + filesData.length, 1400);
+      if (after > beforeCount) {
+        // If dropzone accepted 1 file at a time, drop remaining files sequentially
+        let curr = after;
+        for (let i = curr - beforeCount; i < filesData.length; i++) {
+          dispatchSyntheticDrop(target, [filesData[i]]);
+          curr = await waitForAttachmentCount(promptBox, curr + 1, 1400);
+        }
+        return curr;
+      }
+    }
+    return beforeCount;
+  }
+
+  async function tryAttachViaPaste(
+    promptBox: HTMLElement,
+    filesData: Array<{ dataUrl: string; filename: string }>,
+    beforeCount: number
+  ): Promise<number> {
+    dispatchSyntheticPaste(promptBox, filesData);
+    const after = await waitForAttachmentCount(promptBox, beforeCount + filesData.length, 1500);
+    if (after > beforeCount && after - beforeCount < filesData.length) {
+      let curr = after;
+      for (let i = curr - beforeCount; i < filesData.length; i++) {
+        dispatchSyntheticPaste(promptBox, [filesData[i]]);
+        curr = await waitForAttachmentCount(promptBox, curr + 1, 1400);
+      }
+      return curr;
+    }
+    return after;
+  }
+
+  async function tryAttachViaDomFileInput(
+    promptBox: HTMLElement,
+    selectors: SelectorConfig,
+    filesData: Array<{ dataUrl: string; filename: string }>,
+    beforeCount: number
+  ): Promise<number> {
+    const inputs = findFileInputsPrioritized(promptBox, selectors);
+    for (const input of inputs) {
+      if (filesData.length === 1 || input.multiple) {
+        await uploadDataUrlsToInput(input, filesData);
+        const after = await waitForAttachmentCount(
+          promptBox,
+          beforeCount + filesData.length,
+          2200
+        );
+        if (after > beforeCount) return after;
+      } else {
+        let curr = beforeCount;
+        for (const item of filesData) {
+          await uploadDataUrlsToInput(input, [item]);
+          curr = await waitForAttachmentCount(promptBox, curr + 1, 1800);
+          if (curr === beforeCount) break;
+        }
+        if (curr > beforeCount) return curr;
+      }
+    }
+    return beforeCount;
+  }
+
+  async function tryAttachViaButtonAndMainHook(
+    promptBox: HTMLElement,
+    selectors: SelectorConfig,
+    filesData: Array<{ dataUrl: string; filename: string }>,
+    beforeCount: number,
+    postEvent: (ev: PortEvent) => void
+  ): Promise<number> {
+    const attachBtn = findAttachButton(promptBox, selectors);
+    if (!attachBtn) return beforeCount;
+
+    const prevVisible = new WeakSet<Element>(
+      queryAllDeep(
+        document,
+        'button, [role="button"], [role="menuitem"], [role="option"]'
+      ).filter((el) => isElementVisible(el))
+    );
+
+    const armRes = await sendBgMessage<{ ok: boolean; error?: string }>({
+      type: 'BG_ARM_FILE_INPUT_HOOK',
+      files: filesData,
+    });
+    if (armRes?.ok) {
+      postEvent({
+        type: 'LOG',
+        level: 'info',
+        message: '[Flow Tab] Đã bật MAIN-world File Hook, đang mở nút đính kèm (+)...',
+      });
+    }
+
+    try {
+      clickButtonFully(attachBtn);
+      await sleep(500);
+
+      let curr = countComposerAttachmentThumbs(promptBox);
+      if (curr > beforeCount) {
+        curr = await waitForAttachmentCount(promptBox, beforeCount + filesData.length, 2200);
+      } else {
+        let menuItem = findUploadMenuOption(prevVisible);
+        if (!menuItem && findFileInputsPrioritized(promptBox, selectors).length === 0) {
+          // Retry attachBtn with trusted click if DOM click was ignored
+          const rect = attachBtn.getBoundingClientRect();
+          await sendBgMessage({
+            type: 'BG_TRUSTED_CLICK',
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+          });
+          await sleep(600);
+          menuItem = findUploadMenuOption(prevVisible);
+        }
+
+        if (menuItem) {
+          postEvent({
+            type: 'LOG',
+            level: 'info',
+            message: `[Flow Tab] Bấm mục menu tải ảnh: "${(
+              menuItem.innerText ||
+              menuItem.getAttribute('aria-label') ||
+              'Upload'
+            ).trim()}"...`,
+          });
+          clickButtonFully(menuItem);
+          await sleep(550);
+          curr = countComposerAttachmentThumbs(promptBox);
+          if (curr === beforeCount && isElementVisible(menuItem)) {
+            const mRect = menuItem.getBoundingClientRect();
+            await sendBgMessage({
+              type: 'BG_TRUSTED_CLICK',
+              x: mRect.left + mRect.width / 2,
+              y: mRect.top + mRect.height / 2,
+            });
+            await sleep(600);
+          }
+          curr = await waitForAttachmentCount(promptBox, beforeCount + filesData.length, 2600);
+        } else {
+          // Maybe clicking '+' directly triggered a detached input via hook
+          curr = await waitForAttachmentCount(promptBox, beforeCount + filesData.length, 1600);
+        }
+
+        // If clicking '+' / menu mounted a DOM <input type="file"> without calling .click(), feed it now
+        if (curr === beforeCount) {
+          curr = await tryAttachViaDomFileInput(promptBox, selectors, filesData, beforeCount);
+        }
+      }
+
+      // If single-file hook injected only 1 of N files, repeat for remaining files
+      if (curr > beforeCount && curr - beforeCount < filesData.length) {
+        const remaining = filesData.slice(curr - beforeCount);
+        for (const item of remaining) {
+          await sendBgMessage({
+            type: 'BG_ARM_FILE_INPUT_HOOK',
+            files: [item],
+          });
+          const btn2 = findAttachButton(promptBox, selectors);
+          if (!btn2) break;
+          clickButtonFully(btn2);
+          await sleep(450);
+          const menu2 = findUploadMenuOption(prevVisible);
+          if (menu2) {
+            clickButtonFully(menu2);
+            await sleep(450);
+          }
+          curr = await waitForAttachmentCount(promptBox, curr + 1, 2000);
+        }
+      }
+
+      return curr;
+    } finally {
+      await sendBgMessage({ type: 'BG_DISARM_FILE_INPUT_HOOK' });
+    }
+  }
+
+  async function uploadMediaFilesToComposerVerified(
     promptBox: HTMLElement | null,
     selectors: SelectorConfig,
     filesData: Array<{ dataUrl: string; filename: string }>,
-    postEvent: (ev: PortEvent) => void
-  ): Promise<boolean> {
-    if (filesData.length === 0) return false;
+    postEvent: (ev: PortEvent) => void,
+    options?: { attachKey?: string; allowManualReuse?: boolean }
+  ): Promise<VerifiedAttachResult> {
+    if (!promptBox || filesData.length === 0) {
+      return {
+        ok: false,
+        beforeCount: 0,
+        afterCount: 0,
+        addedCount: 0,
+        expectedCount: filesData.length,
+      };
+    }
+
+    // If user previously paused due to manual attachment and now already dragged images in, keep them!
+    const existingCount = countComposerAttachmentThumbs(promptBox);
+    if (
+      options?.allowManualReuse &&
+      options.attachKey &&
+      lastPausedAttachKey === options.attachKey &&
+      existingCount >= filesData.length
+    ) {
+      lastPausedAttachKey = null;
+      postEvent({
+        type: 'LOG',
+        level: 'success',
+        message: `[Flow Tab] Phát hiện đã có sẵn ${existingCount} ảnh bạn vừa gắn trên Flow, giữ nguyên để gửi lệnh!`,
+      });
+      await waitForAttachmentUploadIdle(promptBox, 10000);
+      return {
+        ok: true,
+        strategy: 'manual-existing',
+        beforeCount: 0,
+        afterCount: existingCount,
+        addedCount: existingCount,
+        expectedCount: filesData.length,
+      };
+    }
+
     await clearComposerAttachments(promptBox, postEvent);
+    const beforeCount = countComposerAttachmentThumbs(promptBox);
 
-    const firstInput = await tryFindOrOpenFileInput(promptBox, selectors);
-    if (!firstInput) return false;
-
-    if (filesData.length === 1 || firstInput.multiple) {
-      await uploadDataUrlsToInput(firstInput, filesData);
-      await sleep(800);
-      return true;
+    // Tier 1: Simulated Drag & Drop
+    postEvent({
+      type: 'LOG',
+      level: 'info',
+      message: `[Flow Tab] Đang gắn ${filesData.length} ảnh (Tầng 1: Drag & Drop)...`,
+    });
+    let after = await tryAttachViaDrop(promptBox, filesData, beforeCount);
+    if (after > beforeCount) {
+      lastPausedAttachKey = null;
+      return {
+        ok: true,
+        strategy: 'drag-and-drop',
+        beforeCount,
+        afterCount: after,
+        addedCount: after - beforeCount,
+        expectedCount: filesData.length,
+      };
     }
 
-    // Sequential fallback when file input only accepts 1 file at a time
-    for (let i = 0; i < filesData.length; i++) {
-      const targetInput =
-        i === 0 ? firstInput : await tryFindOrOpenFileInput(promptBox, selectors);
-      if (!targetInput) break;
-      await uploadDataUrlsToInput(targetInput, [filesData[i]]);
-      await sleep(650);
+    // Tier 2: Simulated Clipboard Paste
+    postEvent({
+      type: 'LOG',
+      level: 'info',
+      message: `[Flow Tab] Thử Tầng 2 (Clipboard Paste) cho ${filesData.length} ảnh...`,
+    });
+    after = await tryAttachViaPaste(promptBox, filesData, beforeCount);
+    if (after > beforeCount) {
+      lastPausedAttachKey = null;
+      return {
+        ok: true,
+        strategy: 'clipboard-paste',
+        beforeCount,
+        afterCount: after,
+        addedCount: after - beforeCount,
+        expectedCount: filesData.length,
+      };
     }
-    return true;
+
+    // Tier 3: Existing DOM / Shadow DOM <input type="file">
+    postEvent({
+      type: 'LOG',
+      level: 'info',
+      message: '[Flow Tab] Thử Tầng 3 (DOM/Shadow input[type=file])...',
+    });
+    after = await tryAttachViaDomFileInput(promptBox, selectors, filesData, beforeCount);
+    if (after > beforeCount) {
+      lastPausedAttachKey = null;
+      return {
+        ok: true,
+        strategy: 'dom-file-input',
+        beforeCount,
+        afterCount: after,
+        addedCount: after - beforeCount,
+        expectedCount: filesData.length,
+      };
+    }
+
+    // Tier 4: Trusted Click '+' -> Upload menu + MAIN-world input.click() hook
+    postEvent({
+      type: 'LOG',
+      level: 'info',
+      message: '[Flow Tab] Thử Tầng 4 (Nút + / Menu Tải lên + MAIN-world Hook)...',
+    });
+    after = await tryAttachViaButtonAndMainHook(
+      promptBox,
+      selectors,
+      filesData,
+      beforeCount,
+      postEvent
+    );
+    if (after > beforeCount) {
+      lastPausedAttachKey = null;
+      return {
+        ok: true,
+        strategy: 'attach-button-hook',
+        beforeCount,
+        afterCount: after,
+        addedCount: after - beforeCount,
+        expectedCount: filesData.length,
+      };
+    }
+
+    return {
+      ok: false,
+      beforeCount,
+      afterCount: after,
+      addedCount: Math.max(0, after - beforeCount),
+      expectedCount: filesData.length,
+    };
   }
 
   function buildReferenceRoleHint(refs: ReferenceMediaPayload[]): string {
     if (refs.length === 0) return '';
-    const hasChar = refs.some((r) => r.role === 'character');
-    const hasProd = refs.some((r) => r.role === 'product');
-    if (hasChar && hasProd) {
-      return 'Keep the exact person from the character reference image(s) and the exact product/object design, colors, and label from the product reference image(s) unchanged.';
+    const charIndices: number[] = [];
+    const prodIndices: number[] = [];
+    refs.forEach((r, idx) => {
+      if (r.role === 'character') charIndices.push(idx + 1);
+      else if (r.role === 'product') prodIndices.push(idx + 1);
+    });
+
+    const parts: string[] = [];
+    if (charIndices.length > 0) {
+      const label = charIndices.map((n) => `Image ${n}`).join(' & ');
+      parts.push(
+        `${label} shows the EXACT human character/model — strictly preserve their identical face, facial features, hairstyle, age, and skin tone.`
+      );
     }
-    if (hasProd) {
-      return 'Keep the exact product/object shape, colors, material, and label/packaging details from the product reference image(s) unchanged.';
+    if (prodIndices.length > 0) {
+      const label = prodIndices.map((n) => `Image ${n}`).join(' & ');
+      parts.push(
+        `${label} shows the EXACT product/object — strictly preserve its identical shape, colors, logo, packaging text, material, and realistic hand-held scale.`
+      );
     }
-    if (hasChar) {
-      return 'Keep the exact character face, hairstyle, and appearance from the character reference image(s) consistent.';
+    if (parts.length === 0) {
+      return 'Keep the exact subject and visual details from the attached reference image(s) unchanged.';
     }
-    return '';
+    return parts.join(' ');
   }
 
   async function selectAspectRatioIfVisible(
@@ -1255,20 +1846,31 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     const refsToUpload = req.referenceDataUrls.slice(0, 3);
     let uploadedRefs = false;
     if (refsToUpload.length > 0) {
-      uploadedRefs = await uploadMediaFilesToComposer(
+      const attachKey = `img:${req.prompt.slice(0, 100)}`;
+      const attachRes = await uploadMediaFilesToComposerVerified(
         promptBox,
         selectors,
         refsToUpload,
-        postEvent
+        postEvent,
+        { attachKey, allowManualReuse: true }
       );
-      if (uploadedRefs) {
+      if (!attachRes.ok) {
+        lastPausedAttachKey = attachKey;
         const names = refsToUpload.map((r) => r.filename).join(', ');
         postEvent({
-          type: 'LOG',
-          level: 'info',
-          message: `[Flow Tab] Đã đính kèm ${refsToUpload.length} ảnh tham chiếu (${names}).`,
+          type: 'PAUSE_FOR_USER',
+          requestId: req.requestId,
+          reason: `Chưa tự gắn được ảnh tham chiếu (${names}) vào ô nhập Google Flow sau 4 phương pháp. Đã tạm dừng để tránh đốt credit gửi prompt chữ suông — hãy kéo-thả ảnh trực tiếp vào ô Flow rồi bấm Tiếp tục (Resume), hoặc bấm "Thử gắn ảnh lên Flow" để kiểm tra.`,
         });
+        return;
       }
+      uploadedRefs = true;
+      const names = refsToUpload.map((r) => r.filename).join(', ');
+      postEvent({
+        type: 'LOG',
+        level: 'success',
+        message: `[Flow Tab] Đã xác nhận gắn ${attachRes.addedCount}/${refsToUpload.length} ảnh (${names}) qua ${attachRes.strategy}.`,
+      });
     }
 
     const roleHint = uploadedRefs ? buildReferenceRoleHint(refsToUpload) : '';
@@ -1382,26 +1984,31 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     if (req.mode === 'ingredients_to_video') {
       const ingredients = req.referenceDataUrls.slice(0, 3);
       if (ingredients.length > 0) {
-        uploadedMedia = await uploadMediaFilesToComposer(
+        const attachKey = `vid-ing:${req.prompt.slice(0, 100)}`;
+        const attachRes = await uploadMediaFilesToComposerVerified(
           promptBox,
           selectors,
           ingredients,
-          postEvent
+          postEvent,
+          { attachKey, allowManualReuse: true }
         );
-        if (uploadedMedia) {
-          roleHint = buildReferenceRoleHint(ingredients);
+        if (!attachRes.ok) {
+          lastPausedAttachKey = attachKey;
+          const names = ingredients.map((r) => r.filename).join(', ');
           postEvent({
-            type: 'LOG',
-            level: 'info',
-            message: `[Flow Tab] Đã gắn ${ingredients.length} ảnh thành phần (Ingredients) cho video.`,
+            type: 'PAUSE_FOR_USER',
+            requestId: req.requestId,
+            reason: `Chưa tự gắn được ảnh thành phần Ingredients (${names}) vào Google Flow. Đã dừng để tránh tạo video sai nhân vật/sản phẩm — hãy kéo-thả ảnh vào ô Flow rồi bấm Tiếp tục (Resume).`,
           });
-        } else {
-          postEvent({
-            type: 'LOG',
-            level: 'warn',
-            message: '[Flow Tab] Không thấy ô upload ảnh Ingredients, tiếp tục với prompt.',
-          });
+          return;
         }
+        uploadedMedia = true;
+        roleHint = buildReferenceRoleHint(ingredients);
+        postEvent({
+          type: 'LOG',
+          level: 'success',
+          message: `[Flow Tab] Đã xác nhận gắn ${attachRes.addedCount}/${ingredients.length} ảnh Ingredients qua ${attachRes.strategy}.`,
+        });
       }
     } else {
       const framesToUpload: Array<{ dataUrl: string; filename: string }> = [];
@@ -1411,19 +2018,30 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       }
 
       if (framesToUpload.length > 0) {
-        uploadedMedia = await uploadMediaFilesToComposer(
+        const attachKey = `vid-frame:${req.prompt.slice(0, 100)}`;
+        const attachRes = await uploadMediaFilesToComposerVerified(
           promptBox,
           selectors,
           framesToUpload,
-          postEvent
+          postEvent,
+          { attachKey, allowManualReuse: true }
         );
-        if (!uploadedMedia) {
+        if (!attachRes.ok) {
+          lastPausedAttachKey = attachKey;
+          const names = framesToUpload.map((r) => r.filename).join(', ');
           postEvent({
-            type: 'LOG',
-            level: 'warn',
-            message: '[Flow Tab] Không thấy ô upload ảnh frame, tiếp tục với prompt.',
+            type: 'PAUSE_FOR_USER',
+            requestId: req.requestId,
+            reason: `Chưa tự gắn được ảnh Keyframe (${names}) vào ô tạo Video trên Google Flow. Đã dừng để tránh Flow tạo video từ chữ bị lệch nhân vật/sản phẩm — hãy kéo-thả ảnh Keyframe vào tab Flow rồi bấm Tiếp tục (Resume).`,
           });
+          return;
         }
+        uploadedMedia = true;
+        postEvent({
+          type: 'LOG',
+          level: 'success',
+          message: `[Flow Tab] Đã xác nhận gắn ${attachRes.addedCount}/${framesToUpload.length} ảnh Keyframe qua ${attachRes.strategy}.`,
+        });
       }
     }
 
@@ -1486,7 +2104,7 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     const items: DomElementSnapshot[] = [];
     const nodes = queryAllDeep(
       document,
-      'button, a, textarea, input, [role="button"], [role="tab"], [role="textbox"], [contenteditable="true"]'
+      'button, a, textarea, input, [role="button"], [role="tab"], [role="textbox"], [role="menuitem"], [role="option"], [contenteditable="true"]'
     );
 
     for (const el of nodes) {
@@ -1539,6 +2157,64 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     };
   }
 
+  async function handleTestAttachFiles(
+    filesData: Array<{ dataUrl: string; filename: string }>,
+    selectors: SelectorConfig
+  ): Promise<TestAttachmentResponse> {
+    const logs: string[] = [];
+    const postEvent = (ev: PortEvent) => {
+      if (ev.type === 'LOG') logs.push(ev.message);
+    };
+
+    const promptBox = await ensurePromptBox(selectors, postEvent);
+    if (!promptBox) {
+      return {
+        ok: false,
+        beforeCount: 0,
+        afterCount: 0,
+        addedCount: 0,
+        expectedCount: filesData.length,
+        message:
+          'Không tìm thấy ô nhập Prompt trên tab Flow. Hãy mở sẵn một Dự án trên flow.google.com rồi thử lại.',
+        logs,
+      };
+    }
+
+    const res = await uploadMediaFilesToComposerVerified(
+      promptBox,
+      selectors,
+      filesData.slice(0, 3),
+      postEvent
+    );
+
+    if (res.ok) {
+      return {
+        ok: true,
+        strategy: res.strategy,
+        beforeCount: res.beforeCount,
+        afterCount: res.afterCount,
+        addedCount: res.addedCount,
+        expectedCount: res.expectedCount,
+        message: `Thành công! Đã gắn ${res.addedCount}/${res.expectedCount} ảnh lên Google Flow qua "${res.strategy}". Bạn có thể kiểm tra ngay trên tab Flow.`,
+        logs,
+      };
+    }
+
+    const attachBtn = findAttachButton(promptBox, selectors);
+    const fileInputsCount = findFileInputsPrioritized(promptBox, selectors).length;
+    return {
+      ok: false,
+      beforeCount: res.beforeCount,
+      afterCount: res.afterCount,
+      addedCount: res.addedCount,
+      expectedCount: res.expectedCount,
+      message: `Chưa phát hiện thumbnail ảnh lên ô Flow sau 4 tầng thử (nút đính kèm: ${
+        attachBtn ? 'có thấy' : 'chưa thấy'
+      }, input[type=file]: ${fileInputsCount}). Hãy mở Cài đặt → Quét DOM để xem selector thực tế của nút đính kèm trên Flow.`,
+      logs,
+    };
+  }
+
   if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
     chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (!msg || typeof msg.type !== 'string') return false;
@@ -1549,6 +2225,25 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       if (msg.type === 'INSPECT_DOM') {
         sendResponse(collectDomSnapshot());
         return false;
+      }
+      if (msg.type === 'TEST_ATTACH_FILES' && Array.isArray(msg.files)) {
+        void handleTestAttachFiles(
+          msg.files as Array<{ dataUrl: string; filename: string }>,
+          msg.selectors as SelectorConfig
+        )
+          .then(sendResponse)
+          .catch((err) =>
+            sendResponse({
+              ok: false,
+              beforeCount: 0,
+              afterCount: 0,
+              addedCount: 0,
+              expectedCount: (msg.files as unknown[]).length,
+              message: err instanceof Error ? err.message : String(err),
+              logs: [],
+            } satisfies TestAttachmentResponse)
+          );
+        return true;
       }
       return false;
     });

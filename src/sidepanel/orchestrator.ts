@@ -27,6 +27,7 @@ import type {
   ReferenceMediaPayload,
   RunStatusSnapshot,
   Scene,
+  TestAttachmentResponse,
 } from '../shared/types';
 
 function inferFileExt(filename: string, mimeType: string): string {
@@ -159,6 +160,138 @@ export async function openOrFocusFlowTab(flowUrl?: string): Promise<FlowTabInfo>
     return res ?? EMPTY_FLOW_TAB;
   } catch {
     return EMPTY_FLOW_TAB;
+  }
+}
+
+export async function testFlowImageAttachment(
+  projectId?: string
+): Promise<TestAttachmentResponse> {
+  if (
+    typeof chrome === 'undefined' ||
+    !chrome.runtime?.id ||
+    !chrome.runtime?.sendMessage
+  ) {
+    return {
+      ok: false,
+      beforeCount: 0,
+      afterCount: 0,
+      addedCount: 0,
+      expectedCount: 0,
+      message: 'Môi trường hiện tại không hỗ trợ Chrome Extension messaging.',
+      logs: [],
+    };
+  }
+
+  const selectors = await loadSelectors();
+  let tab = await queryFlowTab();
+  if (!tab.found || tab.tabId === null) {
+    tab = await openOrFocusFlowTab(selectors.flowUrl);
+  }
+  if (!tab.found || tab.tabId === null) {
+    return {
+      ok: false,
+      beforeCount: 0,
+      afterCount: 0,
+      addedCount: 0,
+      expectedCount: 0,
+      message: 'Không tìm thấy hoặc không mở được tab flow.google.com.',
+      logs: [],
+    };
+  }
+  if (tab.needsLogin) {
+    return {
+      ok: false,
+      beforeCount: 0,
+      afterCount: 0,
+      addedCount: 0,
+      expectedCount: 0,
+      message: 'Tab Google Flow đang yêu cầu đăng nhập tài khoản Google.',
+      logs: [],
+    };
+  }
+
+  const ensureRes = (await chrome.runtime.sendMessage({
+    type: 'BG_ENSURE_CONTENT_SCRIPT',
+    tabId: tab.tabId,
+  })) as { ok: boolean; error?: string } | undefined;
+  if (!ensureRes?.ok) {
+    return {
+      ok: false,
+      beforeCount: 0,
+      afterCount: 0,
+      addedCount: 0,
+      expectedCount: 0,
+      message: `Chưa kết nối được content script (${ensureRes?.error || 'unknown'}). Hãy F5 tab Flow.`,
+      logs: [],
+    };
+  }
+
+  const files: Array<{ dataUrl: string; filename: string }> = [];
+  if (projectId) {
+    const project = await getProject(projectId);
+    if (project) {
+      if (project.characterMediaIds[0]) {
+        const m = await getMediaBlob(project.characterMediaIds[0]);
+        if (m) {
+          files.push({
+            dataUrl: await blobToDataUrl(m.blob),
+            filename: `character_1.${inferFileExt(m.filename, m.mimeType)}`,
+          });
+        }
+      }
+      if (project.productMediaIds[0]) {
+        const m = await getMediaBlob(project.productMediaIds[0]);
+        if (m) {
+          files.push({
+            dataUrl: await blobToDataUrl(m.blob),
+            filename: `product_1.${inferFileExt(m.filename, m.mimeType)}`,
+          });
+        }
+      }
+    }
+  }
+
+  if (files.length === 0) {
+    // Generate a tiny visible PNG sample if project has no uploaded photos yet
+    const sampleBlob = await generateMockImageBlob(
+      'FlowStudio Attachment Test',
+      'test-attach',
+      '9:16'
+    );
+    files.push({
+      dataUrl: await blobToDataUrl(sampleBlob),
+      filename: 'flowstudio_test.png',
+    });
+  }
+
+  try {
+    const res = (await chrome.tabs.sendMessage(tab.tabId, {
+      type: 'TEST_ATTACH_FILES',
+      files,
+      selectors,
+    })) as TestAttachmentResponse | undefined;
+    if (!res) {
+      return {
+        ok: false,
+        beforeCount: 0,
+        afterCount: 0,
+        addedCount: 0,
+        expectedCount: files.length,
+        message: 'Không nhận được phản hồi từ tab Flow.',
+        logs: [],
+      };
+    }
+    return res;
+  } catch (err) {
+    return {
+      ok: false,
+      beforeCount: 0,
+      afterCount: 0,
+      addedCount: 0,
+      expectedCount: files.length,
+      message: `Lỗi thử gắn ảnh: ${err instanceof Error ? err.message : String(err)}`,
+      logs: [],
+    };
   }
 }
 

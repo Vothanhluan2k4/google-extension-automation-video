@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  CheckCircle2,
   FileText,
   Film,
   ImagePlus,
@@ -7,6 +8,7 @@ import {
   Loader2,
   Music,
   Package,
+  Paperclip,
   ShoppingBag,
   Sparkles,
   Trash2,
@@ -23,6 +25,7 @@ import type {
   ProjectMode,
   ProviderType,
   SceneMode,
+  TestAttachmentResponse,
   TikTokAdBrief,
   TikTokAdFormat,
   TransitionType,
@@ -52,6 +55,7 @@ interface ScriptTabProps {
     replaceExisting: boolean;
     voiceStyle: VietnameseVoiceStyle;
   }) => Promise<void>;
+  onTestFlowAttach: () => Promise<TestAttachmentResponse>;
   onUpdateProject: (patch: Partial<Project>) => Promise<void>;
   onUploadCharacters: (files: FileList) => Promise<void>;
   onRemoveCharacter: (mediaId: string) => Promise<void>;
@@ -177,6 +181,7 @@ export function ScriptTab({
   onSaveQuickGeminiKey,
   onGenerateWithGemini,
   onGenerateTikTokAd,
+  onTestFlowAttach,
   onUpdateProject,
   onUploadCharacters,
   onRemoveCharacter,
@@ -205,22 +210,32 @@ export function ScriptTab({
   );
   const [ctaText, setCtaText] = useState(project.adBrief.ctaText);
   const [adFormat, setAdFormat] = useState<TikTokAdFormat>(project.adBrief.adFormat);
+  const [useOriginalProductForBroll, setUseOriginalProductForBroll] = useState<boolean>(
+    project.adBrief.useOriginalProductForBroll !== false
+  );
   const [extraNotes, setExtraNotes] = useState('');
   const [tiktokTransition, setTiktokTransition] = useState<TransitionType>('cut');
   const [tiktokVoiceStyle, setTiktokVoiceStyle] =
     useState<VietnameseVoiceStyle>('vn-tiktok-energetic');
+  const [testingAttach, setTestingAttach] = useState(false);
+  const [attachTestResult, setAttachTestResult] =
+    useState<TestAttachmentResponse | null>(null);
 
   useEffect(() => {
     setProductName(project.adBrief.productName);
     setProductHighlights(project.adBrief.productHighlights);
     setCtaText(project.adBrief.ctaText);
     setAdFormat(project.adBrief.adFormat);
+    setUseOriginalProductForBroll(
+      project.adBrief.useOriginalProductForBroll !== false
+    );
   }, [
     project.id,
     project.adBrief.productName,
     project.adBrief.productHighlights,
     project.adBrief.ctaText,
     project.adBrief.adFormat,
+    project.adBrief.useOriginalProductForBroll,
   ]);
 
   const [styleDraft, setStyleDraft] = useState(project.stylePrompt);
@@ -255,9 +270,21 @@ export function ScriptTab({
         productHighlights,
         ctaText,
         adFormat,
+        useOriginalProductForBroll,
         ...patch,
       },
     });
+  };
+
+  const handleTestAttach = async () => {
+    setTestingAttach(true);
+    setAttachTestResult(null);
+    try {
+      const res = await onTestFlowAttach();
+      setAttachTestResult(res);
+    } finally {
+      setTestingAttach(false);
+    }
   };
 
   const handleQuickKeySave = async () => {
@@ -303,6 +330,7 @@ export function ScriptTab({
         productHighlights: productHighlights.trim(),
         ctaText: ctaText.trim(),
         adFormat,
+        useOriginalProductForBroll,
       };
       await onGenerateTikTokAd({
         adBrief: brief,
@@ -683,6 +711,46 @@ export function ScriptTab({
               </div>
             </div>
 
+            {/* Direct Test Attach to Google Flow */}
+            {(project.characterMediaIds.length > 0 ||
+              project.productMediaIds.length > 0) && (
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  disabled={isBusy || testingAttach}
+                  onClick={() => void handleTestAttach()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#161C2E] hover:bg-[#1E2740] border border-indigo-500/35 disabled:opacity-50 text-[11px] font-medium text-indigo-200 cursor-pointer"
+                >
+                  {testingAttach ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Paperclip className="w-3 h-3 text-indigo-400" />
+                  )}
+                  <span>
+                    {testingAttach
+                      ? 'Đang thử gắn ảnh lên tab Flow (4 tầng)...'
+                      : 'Thử gắn ảnh NV + SP lên tab Flow (kiểm tra trước)'}
+                  </span>
+                </button>
+                {attachTestResult && (
+                  <div
+                    className={`rounded-lg px-2.5 py-1.5 border text-[10px] leading-snug ${
+                      attachTestResult.ok
+                        ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                        : 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-start gap-1.5">
+                      {attachTestResult.ok && (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                      )}
+                      <span>{attachTestResult.message}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Reference TikTok Video (Option B) */}
             <div className="space-y-1">
               <div className="flex items-center justify-between">
@@ -857,15 +925,40 @@ export function ScriptTab({
               </select>
             </div>
 
-            <label className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={aiReplace}
-                onChange={(e) => setAiReplace(e.target.checked)}
-                className="accent-pink-500"
-              />
-              <span>Thay thế các scene hiện có</span>
-            </label>
+            <div className="space-y-1.5">
+              {aiMode === 'chain_last_frame' && (
+                <p className="text-[10px] text-amber-300/90 leading-snug">
+                  Mẹo: Nên dùng &quot;2 bước: Ảnh → Video&quot; để giữ mặt nhân vật &amp; bao bì sản phẩm chuẩn nhất qua mọi cảnh.
+                </p>
+              )}
+
+              <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={useOriginalProductForBroll}
+                  onChange={(e) => {
+                    setUseOriginalProductForBroll(e.target.checked);
+                    persistAdBriefPatch({
+                      useOriginalProductForBroll: e.target.checked,
+                    });
+                  }}
+                  className="accent-pink-500"
+                />
+                <span>
+                  Cảnh B-roll sản phẩm dùng thẳng ảnh SP gốc (giữ 100% tem nhãn)
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={aiReplace}
+                  onChange={(e) => setAiReplace(e.target.checked)}
+                  className="accent-pink-500"
+                />
+                <span>Thay thế các scene hiện có</span>
+              </label>
+            </div>
 
             <button
               type="button"
@@ -941,9 +1034,24 @@ export function ScriptTab({
         </div>
 
         <div>
-          <label className="block text-[11px] text-slate-400 mb-1">
-            Style Bible (nối tự động vào mọi cảnh)
-          </label>
+          <div className="flex items-center justify-between mb-1">
+            <label className="block text-[11px] text-slate-400">
+              Style Bible (nối tự động vào mọi cảnh)
+            </label>
+            {styleDraft.trim().length > 0 && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => {
+                  setStyleDraft('');
+                  void onUpdateProject({ stylePrompt: '' });
+                }}
+                className="text-[10px] text-slate-400 hover:text-rose-400 cursor-pointer"
+              >
+                Xóa nhanh
+              </button>
+            )}
+          </div>
           <textarea
             rows={2}
             value={styleDraft}

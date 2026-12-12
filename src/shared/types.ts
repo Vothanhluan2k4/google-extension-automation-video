@@ -26,6 +26,7 @@ export interface TikTokAdBrief {
   productHighlights: string;
   ctaText: string;
   adFormat: TikTokAdFormat;
+  useOriginalProductForBroll?: boolean;
 }
 
 export type TransitionType = 'cut' | 'fade' | 'dissolve';
@@ -175,6 +176,17 @@ export interface InspectDomResponse {
   needsLogin: boolean;
   elements: DomElementSnapshot[];
   error?: string;
+}
+
+export interface TestAttachmentResponse {
+  ok: boolean;
+  strategy?: string;
+  beforeCount: number;
+  afterCount: number;
+  addedCount: number;
+  expectedCount: number;
+  message: string;
+  logs: string[];
 }
 
 export interface ReferenceMediaPayload {

@@ -3,6 +3,7 @@ import {
   ArrowUp,
   Image as ImageIcon,
   Loader2,
+  Package,
   Plus,
   RefreshCw,
   Trash2,
@@ -23,6 +24,7 @@ import { useMediaUrl } from '../useMediaUrl';
 interface StoryboardTabProps {
   scenes: Scene[];
   aspectRatio: AspectRatio;
+  hasProductImage?: boolean;
   activeSceneId: string | null;
   isBusy: boolean;
   onAddScene: () => Promise<void>;
@@ -31,6 +33,7 @@ interface StoryboardTabProps {
   onMoveScene: (index: number, dir: -1 | 1) => Promise<void>;
   onRegenerate: (sceneId: string, target: 'image' | 'video') => Promise<void>;
   onUploadSceneImage: (sceneId: string, file: File) => Promise<void>;
+  onUseOriginalProductImage?: (sceneId: string) => Promise<void>;
 }
 
 const AD_BEAT_BADGE: Record<SceneAdBeat, { label: string; cls: string }> = {
@@ -65,6 +68,7 @@ const STATUS_BADGE: Record<SceneStatus, { label: string; cls: string }> = {
 function SceneCardItem({
   scene,
   aspectRatio,
+  hasProductImage,
   index,
   total,
   isBusy,
@@ -74,9 +78,11 @@ function SceneCardItem({
   onMove,
   onRegenerate,
   onUploadImage,
+  onUseOriginalProduct,
 }: {
   scene: Scene;
   aspectRatio: AspectRatio;
+  hasProductImage?: boolean;
   index: number;
   total: number;
   isBusy: boolean;
@@ -86,6 +92,7 @@ function SceneCardItem({
   onMove: (index: number, dir: -1 | 1) => Promise<void>;
   onRegenerate: (sceneId: string, target: 'image' | 'video') => Promise<void>;
   onUploadImage: (sceneId: string, file: File) => Promise<void>;
+  onUseOriginalProduct?: (sceneId: string) => Promise<void>;
 }) {
   const imageUrl = useMediaUrl(scene.imageMediaId);
   const videoUrl = useMediaUrl(scene.videoMediaId);
@@ -222,6 +229,18 @@ function SceneCardItem({
                 />
               </label>
             </div>
+            {hasProductImage && onUseOriginalProduct && !isIngredientsMode && (
+              <button
+                type="button"
+                onClick={() => void onUseOriginalProduct(scene.id)}
+                disabled={isBusy}
+                title="Dùng trực tiếp ảnh Sản phẩm gốc làm Keyframe cho cảnh này"
+                className="w-full inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded bg-pink-500/10 hover:bg-pink-500/20 border border-pink-500/30 text-[10px] text-pink-200 disabled:opacity-40 cursor-pointer"
+              >
+                <Package className="w-2.5 h-2.5" />
+                <span>Dùng ảnh SP gốc</span>
+              </button>
+            )}
           </div>
 
           <div className="space-y-1">
@@ -363,6 +382,7 @@ function SceneCardItem({
 export function StoryboardTab({
   scenes,
   aspectRatio,
+  hasProductImage,
   activeSceneId,
   isBusy,
   onAddScene,
@@ -371,6 +391,7 @@ export function StoryboardTab({
   onMoveScene,
   onRegenerate,
   onUploadSceneImage,
+  onUseOriginalProductImage,
 }: StoryboardTabProps) {
   const imageReady = scenes.filter(
     (s, idx) =>
@@ -423,6 +444,7 @@ export function StoryboardTab({
               key={scene.id}
               scene={scene}
               aspectRatio={aspectRatio}
+              hasProductImage={hasProductImage}
               index={idx}
               total={scenes.length}
               isBusy={isBusy}
@@ -432,6 +454,7 @@ export function StoryboardTab({
               onMove={onMoveScene}
               onRegenerate={onRegenerate}
               onUploadImage={onUploadSceneImage}
+              onUseOriginalProduct={onUseOriginalProductImage}
             />
           ))}
         </div>
