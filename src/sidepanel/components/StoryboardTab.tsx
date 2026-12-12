@@ -9,11 +9,20 @@ import {
   Upload,
   Video as VideoIcon,
 } from 'lucide-react';
-import type { Scene, SceneMode, SceneStatus, TransitionType } from '../../shared/types';
+import type {
+  AspectRatio,
+  Scene,
+  SceneAdBeat,
+  SceneMode,
+  SceneStatus,
+  SceneSubjectFocus,
+  TransitionType,
+} from '../../shared/types';
 import { useMediaUrl } from '../useMediaUrl';
 
 interface StoryboardTabProps {
   scenes: Scene[];
+  aspectRatio: AspectRatio;
   activeSceneId: string | null;
   isBusy: boolean;
   onAddScene: () => Promise<void>;
@@ -23,6 +32,14 @@ interface StoryboardTabProps {
   onRegenerate: (sceneId: string, target: 'image' | 'video') => Promise<void>;
   onUploadSceneImage: (sceneId: string, file: File) => Promise<void>;
 }
+
+const AD_BEAT_BADGE: Record<SceneAdBeat, { label: string; cls: string }> = {
+  hook: { label: 'HOOK', cls: 'bg-pink-500/15 text-pink-300 border-pink-500/40' },
+  problem: { label: 'NỖI ĐAU', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/40' },
+  demo: { label: 'DEMO', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/40' },
+  benefit: { label: 'LỢI ÍCH', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' },
+  cta: { label: 'CTA', cls: 'bg-violet-500/15 text-violet-300 border-violet-500/40' },
+};
 
 const STATUS_BADGE: Record<SceneStatus, { label: string; cls: string }> = {
   PENDING: { label: 'Chờ tạo', cls: 'bg-slate-800 text-slate-300 border-slate-700' },
@@ -47,6 +64,7 @@ const STATUS_BADGE: Record<SceneStatus, { label: string; cls: string }> = {
 
 function SceneCardItem({
   scene,
+  aspectRatio,
   index,
   total,
   isBusy,
@@ -58,6 +76,7 @@ function SceneCardItem({
   onUploadImage,
 }: {
   scene: Scene;
+  aspectRatio: AspectRatio;
   index: number;
   total: number;
   isBusy: boolean;
@@ -71,9 +90,15 @@ function SceneCardItem({
   const imageUrl = useMediaUrl(scene.imageMediaId);
   const videoUrl = useMediaUrl(scene.videoMediaId);
   const badge = STATUS_BADGE[scene.status];
+  const beatBadge = scene.adBeat ? AD_BEAT_BADGE[scene.adBeat] : null;
   const isGenerating =
     scene.status === 'IMAGE_GENERATING' || scene.status === 'VIDEO_GENERATING';
   const isChainedFollowup = scene.mode === 'chain_last_frame' && index > 0;
+  const isIngredientsMode = scene.mode === 'ingredients_to_video';
+  const mediaBoxClass =
+    aspectRatio === '9:16'
+      ? 'aspect-[9/16] max-h-44 mx-auto rounded-lg bg-[#0B0D12] border border-[#22283A] overflow-hidden flex items-center justify-center'
+      : 'aspect-video rounded-lg bg-[#0B0D12] border border-[#22283A] overflow-hidden flex items-center justify-center';
 
   return (
     <div
@@ -89,6 +114,13 @@ function SceneCardItem({
           <span className="px-1.5 py-0.5 rounded bg-[#0E121C] border border-[#283048] font-mono text-[10px] text-indigo-300 shrink-0">
             #{index + 1}
           </span>
+          {beatBadge && (
+            <span
+              className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold shrink-0 ${beatBadge.cls}`}
+            >
+              {beatBadge.label}
+            </span>
+          )}
           <input
             type="text"
             defaultValue={scene.title}
@@ -140,29 +172,39 @@ function SceneCardItem({
             <div className="text-[10px] text-slate-400 flex items-center gap-1">
               <ImageIcon className="w-3 h-3 text-sky-400" />
               <span className="truncate">
-                {isChainedFollowup ? 'Frame nối cảnh trước' : 'Ảnh Keyframe'}
+                {isIngredientsMode
+                  ? 'Ingredients (NV + SP)'
+                  : isChainedFollowup
+                    ? 'Frame nối cảnh trước'
+                    : 'Ảnh Keyframe'}
               </span>
             </div>
-            <div className="aspect-video rounded-lg bg-[#0B0D12] border border-[#22283A] overflow-hidden flex items-center justify-center">
+            <div className={mediaBoxClass}>
               {imageUrl ? (
                 <img src={imageUrl} alt={scene.title} className="w-full h-full object-cover" />
               ) : (
                 <span className="text-[10px] text-slate-600 px-1.5 text-center">
-                  {isChainedFollowup ? 'Tự trích từ clip trước' : 'Chưa có ảnh'}
+                  {isIngredientsMode
+                    ? 'Gửi thẳng ảnh NV/SP tạo video'
+                    : isChainedFollowup
+                      ? 'Tự trích từ clip trước'
+                      : 'Chưa có ảnh'}
                 </span>
               )}
             </div>
             <div className="flex gap-1">
-              {scene.mode !== 'text_to_video' && !isChainedFollowup && (
-                <button
-                  onClick={() => void onRegenerate(scene.id, 'image')}
-                  disabled={isBusy}
-                  className="flex-1 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded bg-[#1B2133] hover:bg-[#242C44] border border-[#2B3550] text-[10px] text-slate-200 disabled:opacity-40 cursor-pointer"
-                >
-                  <RefreshCw className="w-2.5 h-2.5" />
-                  <span>Tạo lại</span>
-                </button>
-              )}
+              {scene.mode !== 'text_to_video' &&
+                !isChainedFollowup &&
+                !isIngredientsMode && (
+                  <button
+                    onClick={() => void onRegenerate(scene.id, 'image')}
+                    disabled={isBusy}
+                    className="flex-1 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded bg-[#1B2133] hover:bg-[#242C44] border border-[#2B3550] text-[10px] text-slate-200 disabled:opacity-40 cursor-pointer"
+                  >
+                    <RefreshCw className="w-2.5 h-2.5" />
+                    <span>Tạo lại</span>
+                  </button>
+                )}
               <label className="inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded bg-[#1B2133] hover:bg-[#242C44] border border-[#2B3550] text-[10px] text-slate-300 cursor-pointer">
                 <Upload className="w-2.5 h-2.5" />
                 <span>Tải ảnh</span>
@@ -187,7 +229,7 @@ function SceneCardItem({
               <VideoIcon className="w-3 h-3 text-emerald-400" />
               <span>Clip (~{scene.durationSec}s)</span>
             </div>
-            <div className="aspect-video rounded-lg bg-[#0B0D12] border border-[#22283A] overflow-hidden flex items-center justify-center">
+            <div className={mediaBoxClass}>
               {videoUrl ? (
                 <video src={videoUrl} controls className="w-full h-full object-cover" />
               ) : (
@@ -219,6 +261,7 @@ function SceneCardItem({
           >
             <option value="image_to_video">Ảnh → Video</option>
             <option value="chain_last_frame">Nối frame cuối</option>
+            <option value="ingredients_to_video">Ingredients (1 bước)</option>
             <option value="first_last_frame">Đầu + Cuối</option>
             <option value="text_to_video">Text → Video</option>
           </select>
@@ -246,6 +289,26 @@ function SceneCardItem({
             }}
             className="bg-[#171C2A] border border-[#262E43] rounded-md px-2 py-1 text-[11px] font-mono text-slate-200"
           />
+        </div>
+
+        {/* Reference subject focus per scene */}
+        <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+          <span className="shrink-0">Ảnh tham chiếu cảnh này:</span>
+          <select
+            value={scene.subjectFocus}
+            disabled={isBusy}
+            aria-label="Đối tượng tham chiếu"
+            onChange={(e) =>
+              void onUpdate(scene.id, {
+                subjectFocus: e.target.value as SceneSubjectFocus,
+              })
+            }
+            className="flex-1 bg-[#171C2A] border border-[#262E43] rounded-md px-2 py-1 text-[11px] text-slate-200"
+          >
+            <option value="both">Nhân vật + Sản phẩm</option>
+            <option value="product">Chỉ Sản phẩm (B-roll cận cảnh)</option>
+            <option value="character">Chỉ Nhân vật</option>
+          </select>
         </div>
 
         <textarea
@@ -299,6 +362,7 @@ function SceneCardItem({
 
 export function StoryboardTab({
   scenes,
+  aspectRatio,
   activeSceneId,
   isBusy,
   onAddScene,
@@ -312,6 +376,7 @@ export function StoryboardTab({
     (s, idx) =>
       Boolean(s.imageMediaId) ||
       s.mode === 'text_to_video' ||
+      s.mode === 'ingredients_to_video' ||
       (s.mode === 'chain_last_frame' && idx > 0)
   ).length;
   const videoReady = scenes.filter((s) => Boolean(s.videoMediaId)).length;
@@ -357,6 +422,7 @@ export function StoryboardTab({
             <SceneCardItem
               key={scene.id}
               scene={scene}
+              aspectRatio={aspectRatio}
               index={idx}
               total={scenes.length}
               isBusy={isBusy}

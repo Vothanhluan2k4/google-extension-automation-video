@@ -43,7 +43,10 @@ export function PipelineFooter({
     scenes.length > 0 && scenes.every((s) => Boolean(s.videoMediaId));
 
   return (
-    <footer className="border-t border-[#22283A] bg-[#10141E] shrink-0">
+    <section
+      aria-label="Điều khiển chạy quy trình"
+      className="border-t border-[#22283A] bg-[#10141E] shrink-0"
+    >
       {isPaused && (
         <div className="px-3 py-2.5 bg-amber-500/10 border-b border-amber-500/30 space-y-2">
           <div className="flex items-start gap-2">
@@ -140,6 +143,6 @@ export function PipelineFooter({
           </button>
         </div>
       )}
-    </footer>
+    </section>
   );
 }

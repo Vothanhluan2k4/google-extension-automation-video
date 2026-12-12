@@ -5,7 +5,15 @@ import type {
   Scene,
   SelectorConfig,
   StoredMedia,
+  TikTokAdBrief,
 } from './types';
+
+export const DEFAULT_AD_BRIEF: TikTokAdBrief = {
+  productName: '',
+  productHighlights: '',
+  ctaText: 'Bấm ngay giỏ hàng góc trái đang có ưu đãi!',
+  adFormat: 'ugc-review',
+};
 
 const DB_NAME = 'flowstudio-ext-db';
 const DB_VERSION = 1;
@@ -60,40 +68,77 @@ export function newId(): string {
   return crypto.randomUUID();
 }
 
+function normalizeProject(raw: Partial<Project> & { id: string }): Project {
+  const legacyRefs = Array.isArray(raw.referenceMediaIds) ? raw.referenceMediaIds : [];
+  const characterMediaIds = Array.isArray(raw.characterMediaIds)
+    ? raw.characterMediaIds
+    : legacyRefs;
+  const productMediaIds = Array.isArray(raw.productMediaIds) ? raw.productMediaIds : [];
+  const mergedLegacyRefs = Array.from(new Set([...characterMediaIds, ...productMediaIds]));
+
+  return {
+    id: raw.id,
+    name: raw.name?.trim() || 'Dự án Flow mới',
+    aspectRatio: raw.aspectRatio === '9:16' ? '9:16' : '16:9',
+    fps: raw.fps === 30 ? 30 : 24,
+    stylePrompt: raw.stylePrompt ?? '',
+    provider: raw.provider === 'mock-local' ? 'mock-local' : 'flow-tab',
+    projectMode: raw.projectMode === 'tiktok-ad' ? 'tiktok-ad' : 'general',
+    bgmMediaId: raw.bgmMediaId ?? null,
+    bgmVolume: typeof raw.bgmVolume === 'number' ? raw.bgmVolume : 0.22,
+    burnSubtitles: Boolean(raw.burnSubtitles),
+    referenceMediaIds: mergedLegacyRefs,
+    characterMediaIds,
+    productMediaIds,
+    referenceVideoMediaId: raw.referenceVideoMediaId ?? null,
+    adBrief: {
+      ...DEFAULT_AD_BRIEF,
+      ...(raw.adBrief ?? {}),
+    },
+    finalVideoMediaId: raw.finalVideoMediaId ?? null,
+    finalVideoExt: raw.finalVideoExt ?? null,
+    createdAt: raw.createdAt ?? new Date().toISOString(),
+    updatedAt: raw.updatedAt ?? new Date().toISOString(),
+  };
+}
+
+function normalizeScene(raw: Scene): Scene {
+  return {
+    ...raw,
+    subjectFocus:
+      raw.subjectFocus === 'character' || raw.subjectFocus === 'product'
+        ? raw.subjectFocus
+        : 'both',
+    adBeat: raw.adBeat ?? null,
+  };
+}
+
 export async function listProjects(): Promise<Project[]> {
   const db = await openDb();
   const tx = db.transaction('projects', 'readonly');
   const all = (await idbReq(tx.objectStore('projects').getAll())) as Project[];
-  return all.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return all
+    .map((p) => normalizeProject(p))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 export async function getProject(id: string): Promise<Project | null> {
   const db = await openDb();
   const tx = db.transaction('projects', 'readonly');
   const item = (await idbReq(tx.objectStore('projects').get(id))) as Project | undefined;
-  return item ?? null;
+  return item ? normalizeProject(item) : null;
 }
 
 export async function createProject(
   input: Partial<Project> & { name: string }
 ): Promise<Project> {
   const now = new Date().toISOString();
-  const project: Project = {
+  const project = normalizeProject({
+    ...input,
     id: input.id ?? newId(),
-    name: input.name.trim() || 'Dự án Flow mới',
-    aspectRatio: input.aspectRatio === '9:16' ? '9:16' : '16:9',
-    fps: input.fps === 30 ? 30 : 24,
-    stylePrompt: input.stylePrompt ?? '',
-    provider: input.provider === 'mock-local' ? 'mock-local' : 'flow-tab',
-    bgmMediaId: input.bgmMediaId ?? null,
-    bgmVolume: input.bgmVolume ?? 0.22,
-    burnSubtitles: Boolean(input.burnSubtitles),
-    referenceMediaIds: input.referenceMediaIds ?? [],
-    finalVideoMediaId: input.finalVideoMediaId ?? null,
-    finalVideoExt: input.finalVideoExt ?? null,
     createdAt: now,
     updatedAt: now,
-  };
+  });
   const db = await openDb();
   const tx = db.transaction('projects', 'readwrite');
   await idbReq(tx.objectStore('projects').put(project));
@@ -106,12 +151,27 @@ export async function updateProject(
 ): Promise<Project | null> {
   const current = await getProject(id);
   if (!current) return null;
-  const next: Project = {
+  const mergedChar =
+    patch.characterMediaIds !== undefined
+      ? patch.characterMediaIds
+      : patch.referenceMediaIds !== undefined && patch.productMediaIds === undefined
+        ? patch.referenceMediaIds
+        : current.characterMediaIds;
+  const mergedProd =
+    patch.productMediaIds !== undefined ? patch.productMediaIds : current.productMediaIds;
+
+  const next = normalizeProject({
     ...current,
     ...patch,
+    characterMediaIds: mergedChar,
+    productMediaIds: mergedProd,
+    referenceMediaIds: Array.from(new Set([...mergedChar, ...mergedProd])),
+    adBrief: patch.adBrief
+      ? { ...current.adBrief, ...patch.adBrief }
+      : current.adBrief,
     id: current.id,
     updatedAt: new Date().toISOString(),
-  };
+  });
   const db = await openDb();
   const tx = db.transaction('projects', 'readwrite');
   await idbReq(tx.objectStore('projects').put(next));
@@ -124,7 +184,10 @@ export async function deleteProject(id: string): Promise<void> {
   const mediaToDelete = new Set<string>();
   if (project?.bgmMediaId) mediaToDelete.add(project.bgmMediaId);
   if (project?.finalVideoMediaId) mediaToDelete.add(project.finalVideoMediaId);
+  if (project?.referenceVideoMediaId) mediaToDelete.add(project.referenceVideoMediaId);
   for (const r of project?.referenceMediaIds ?? []) mediaToDelete.add(r);
+  for (const r of project?.characterMediaIds ?? []) mediaToDelete.add(r);
+  for (const r of project?.productMediaIds ?? []) mediaToDelete.add(r);
   for (const s of scenes) {
     if (s.imageMediaId) mediaToDelete.add(s.imageMediaId);
     if (s.endImageMediaId) mediaToDelete.add(s.endImageMediaId);
@@ -148,14 +211,14 @@ export async function listScenes(projectId: string): Promise<Scene[]> {
   const tx = db.transaction('scenes', 'readonly');
   const idx = tx.objectStore('scenes').index('by_project');
   const rows = (await idbReq(idx.getAll(projectId))) as Scene[];
-  return rows.sort((a, b) => a.orderIndex - b.orderIndex);
+  return rows.map(normalizeScene).sort((a, b) => a.orderIndex - b.orderIndex);
 }
 
 export async function getScene(sceneId: string): Promise<Scene | null> {
   const db = await openDb();
   const tx = db.transaction('scenes', 'readonly');
   const item = (await idbReq(tx.objectStore('scenes').get(sceneId))) as Scene | undefined;
-  return item ?? null;
+  return item ? normalizeScene(item) : null;
 }
 
 export async function createScene(
@@ -165,7 +228,7 @@ export async function createScene(
   const existing = await listScenes(projectId);
   const nextOrder =
     existing.length > 0 ? Math.max(...existing.map((s) => s.orderIndex)) + 1 : 0;
-  const scene: Scene = {
+  const scene: Scene = normalizeScene({
     id: newId(),
     projectId,
     orderIndex: nextOrder,
@@ -174,6 +237,8 @@ export async function createScene(
     mode: input.mode ?? 'image_to_video',
     transition: input.transition ?? 'cut',
     transitionDurationSec: input.transitionDurationSec ?? 0.5,
+    subjectFocus: input.subjectFocus ?? 'both',
+    adBeat: input.adBeat ?? null,
     imagePrompt: input.imagePrompt ?? '',
     endImagePrompt: input.endImagePrompt ?? '',
     videoPrompt: input.videoPrompt ?? '',
@@ -185,7 +250,7 @@ export async function createScene(
     errorMessage: input.errorMessage ?? null,
     retryCount: input.retryCount ?? 0,
     updatedAt: new Date().toISOString(),
-  };
+  });
 
   const db = await openDb();
   const tx = db.transaction('scenes', 'readwrite');

@@ -6,6 +6,7 @@ import type {
   PortImageRequest,
   PortRequest,
   PortVideoRequest,
+  ReferenceMediaPayload,
   SelectorConfig,
 } from '../shared/types';
 
@@ -1098,6 +1099,126 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     throw new Error('__PAUSED__');
   }
 
+  async function clearComposerAttachments(
+    promptBox: HTMLElement | null,
+    postEvent: (ev: PortEvent) => void
+  ): Promise<void> {
+    if (!promptBox) return;
+    const container = findComposerContainer(promptBox);
+    const thumbImgs = queryAllDeep(container, 'img').filter((img) => {
+      if (!isElementVisible(img)) return false;
+      const r = img.getBoundingClientRect();
+      return r.width > 0 && r.width <= 180 && r.height > 0 && r.height <= 180;
+    });
+    if (thumbImgs.length === 0) return;
+
+    const clicked = new Set<Element>();
+    for (const img of thumbImgs) {
+      let chip: HTMLElement | null = img.parentElement;
+      for (let depth = 0; depth < 3 && chip && chip !== container; depth++) {
+        if (chip.contains(promptBox)) break;
+        const removeBtns = queryAllDeep(chip, 'button, [role="button"]').filter((btn) => {
+          if (clicked.has(btn) || !isElementVisible(btn) || isElementDisabled(btn)) {
+            return false;
+          }
+          const txt = ((btn as HTMLElement).innerText || btn.textContent || '')
+            .trim()
+            .toLowerCase();
+          const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+          return (
+            txt === '×' ||
+            txt === '✕' ||
+            txt === 'x' ||
+            txt === 'close' ||
+            /remove|delete|xóa|gỡ|close|clear|dismiss/i.test(label)
+          );
+        });
+        if (removeBtns.length > 0) {
+          const btn = removeBtns[0] as HTMLElement;
+          clicked.add(btn);
+          clickButtonFully(btn);
+          await sleep(200);
+          break;
+        }
+        chip = chip.parentElement;
+      }
+    }
+
+    if (clicked.size > 0) {
+      postEvent({
+        type: 'LOG',
+        level: 'info',
+        message: `[Flow Tab] Đã gỡ ${clicked.size} ảnh đính kèm cũ trước khi tải ảnh cảnh mới.`,
+      });
+      await sleep(300);
+    }
+  }
+
+  async function uploadMediaFilesToComposer(
+    promptBox: HTMLElement | null,
+    selectors: SelectorConfig,
+    filesData: Array<{ dataUrl: string; filename: string }>,
+    postEvent: (ev: PortEvent) => void
+  ): Promise<boolean> {
+    if (filesData.length === 0) return false;
+    await clearComposerAttachments(promptBox, postEvent);
+
+    const firstInput = await tryFindOrOpenFileInput(promptBox, selectors);
+    if (!firstInput) return false;
+
+    if (filesData.length === 1 || firstInput.multiple) {
+      await uploadDataUrlsToInput(firstInput, filesData);
+      await sleep(800);
+      return true;
+    }
+
+    // Sequential fallback when file input only accepts 1 file at a time
+    for (let i = 0; i < filesData.length; i++) {
+      const targetInput =
+        i === 0 ? firstInput : await tryFindOrOpenFileInput(promptBox, selectors);
+      if (!targetInput) break;
+      await uploadDataUrlsToInput(targetInput, [filesData[i]]);
+      await sleep(650);
+    }
+    return true;
+  }
+
+  function buildReferenceRoleHint(refs: ReferenceMediaPayload[]): string {
+    if (refs.length === 0) return '';
+    const hasChar = refs.some((r) => r.role === 'character');
+    const hasProd = refs.some((r) => r.role === 'product');
+    if (hasChar && hasProd) {
+      return 'Keep the exact person from the character reference image(s) and the exact product/object design, colors, and label from the product reference image(s) unchanged.';
+    }
+    if (hasProd) {
+      return 'Keep the exact product/object shape, colors, material, and label/packaging details from the product reference image(s) unchanged.';
+    }
+    if (hasChar) {
+      return 'Keep the exact character face, hairstyle, and appearance from the character reference image(s) consistent.';
+    }
+    return '';
+  }
+
+  async function selectAspectRatioIfVisible(
+    selectors: SelectorConfig,
+    aspectRatio: '16:9' | '9:16'
+  ): Promise<void> {
+    const ratioBtn = await findFirstVisible(selectors.aspectRatioButton, 1000);
+    if (!ratioBtn) return;
+    ratioBtn.click();
+    await sleep(300);
+    const ratioOpt = await findFirstVisible(
+      aspectRatio === '9:16'
+        ? selectors.aspect9x16Option
+        : selectors.aspect16x9Option,
+      1200
+    );
+    if (ratioOpt) {
+      ratioOpt.click();
+      await sleep(250);
+    }
+  }
+
   async function handleRunImage(
     req: PortImageRequest,
     postEvent: (ev: PortEvent) => void
@@ -1118,18 +1239,7 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       await sleep(450);
     }
 
-    const ratioBtn = await findFirstVisible(selectors.aspectRatioButton, 1000);
-    if (ratioBtn) {
-      ratioBtn.click();
-      await sleep(300);
-      const ratioOpt = await findFirstVisible(
-        req.aspectRatio === '9:16'
-          ? selectors.aspect9x16Option
-          : selectors.aspect16x9Option,
-        1200
-      );
-      if (ratioOpt) ratioOpt.click();
-    }
+    await selectAspectRatioIfVisible(selectors, req.aspectRatio);
 
     const promptBox = await ensurePromptBox(selectors, postEvent);
     if (!promptBox) {
@@ -1142,17 +1252,30 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       return;
     }
 
-    if (req.referenceDataUrls.length > 0) {
-      const fileInput = await tryFindOrOpenFileInput(promptBox, selectors);
-      if (fileInput) {
-        await uploadDataUrlsToInput(fileInput, req.referenceDataUrls.slice(0, 3));
-        await sleep(700);
+    const refsToUpload = req.referenceDataUrls.slice(0, 3);
+    let uploadedRefs = false;
+    if (refsToUpload.length > 0) {
+      uploadedRefs = await uploadMediaFilesToComposer(
+        promptBox,
+        selectors,
+        refsToUpload,
+        postEvent
+      );
+      if (uploadedRefs) {
+        const names = refsToUpload.map((r) => r.filename).join(', ');
+        postEvent({
+          type: 'LOG',
+          level: 'info',
+          message: `[Flow Tab] Đã đính kèm ${refsToUpload.length} ảnh tham chiếu (${names}).`,
+        });
       }
     }
 
+    const roleHint = uploadedRefs ? buildReferenceRoleHint(refsToUpload) : '';
+    const promptWithHint = roleHint ? `${roleHint} ${req.prompt}` : req.prompt;
     const finalPrompt = switchedTab
-      ? req.prompt
-      : `Generate 1 single high-resolution ${req.aspectRatio} cinematic image immediately without asking follow-up questions or giving options. Use this exact scene description: ${req.prompt}`;
+      ? promptWithHint
+      : `Generate 1 single high-resolution ${req.aspectRatio} cinematic image immediately without asking follow-up questions or giving options. Use this exact scene description: ${promptWithHint}`;
 
     setPromptValue(promptBox, finalPrompt);
     await sleep(350);
@@ -1220,7 +1343,14 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
     }
 
     let framesTab: HTMLElement | null = null;
-    if (
+    let ingredientsTabEl: HTMLElement | null = null;
+    if (req.mode === 'ingredients_to_video') {
+      ingredientsTabEl = await findFirstVisible(selectors.ingredientsTab, 1800);
+      if (ingredientsTabEl) {
+        ingredientsTabEl.click();
+        await sleep(450);
+      }
+    } else if (
       req.mode === 'image_to_video' ||
       req.mode === 'chain_last_frame' ||
       req.mode === 'first_last_frame'
@@ -1232,7 +1362,9 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       }
     }
 
-    const switchedTab = Boolean(videoTab || framesTab);
+    await selectAspectRatioIfVisible(selectors, req.aspectRatio);
+
+    const switchedTab = Boolean(videoTab || framesTab || ingredientsTabEl);
     const promptBox = await ensurePromptBox(selectors, postEvent);
     if (!promptBox) {
       postEvent({
@@ -1244,33 +1376,65 @@ if (!window.__FLOW_STUDIO_CONTENT_LOADED__) {
       return;
     }
 
-    const framesToUpload: Array<{ dataUrl: string; filename: string }> = [];
-    if (req.startFrameDataUrl) framesToUpload.push(req.startFrameDataUrl);
-    if (req.mode === 'first_last_frame' && req.endFrameDataUrl) {
-      framesToUpload.push(req.endFrameDataUrl);
-    }
+    let uploadedMedia = false;
+    let roleHint = '';
 
-    let uploadedFrames = false;
-    if (framesToUpload.length > 0) {
-      const fileInput = await tryFindOrOpenFileInput(promptBox, selectors);
-      if (fileInput) {
-        await uploadDataUrlsToInput(fileInput, framesToUpload);
-        uploadedFrames = true;
-        await sleep(900);
-      } else {
-        postEvent({
-          type: 'LOG',
-          level: 'warn',
-          message: '[Flow Tab] Không thấy ô upload ảnh frame, tiếp tục với prompt.',
-        });
+    if (req.mode === 'ingredients_to_video') {
+      const ingredients = req.referenceDataUrls.slice(0, 3);
+      if (ingredients.length > 0) {
+        uploadedMedia = await uploadMediaFilesToComposer(
+          promptBox,
+          selectors,
+          ingredients,
+          postEvent
+        );
+        if (uploadedMedia) {
+          roleHint = buildReferenceRoleHint(ingredients);
+          postEvent({
+            type: 'LOG',
+            level: 'info',
+            message: `[Flow Tab] Đã gắn ${ingredients.length} ảnh thành phần (Ingredients) cho video.`,
+          });
+        } else {
+          postEvent({
+            type: 'LOG',
+            level: 'warn',
+            message: '[Flow Tab] Không thấy ô upload ảnh Ingredients, tiếp tục với prompt.',
+          });
+        }
+      }
+    } else {
+      const framesToUpload: Array<{ dataUrl: string; filename: string }> = [];
+      if (req.startFrameDataUrl) framesToUpload.push(req.startFrameDataUrl);
+      if (req.mode === 'first_last_frame' && req.endFrameDataUrl) {
+        framesToUpload.push(req.endFrameDataUrl);
+      }
+
+      if (framesToUpload.length > 0) {
+        uploadedMedia = await uploadMediaFilesToComposer(
+          promptBox,
+          selectors,
+          framesToUpload,
+          postEvent
+        );
+        if (!uploadedMedia) {
+          postEvent({
+            type: 'LOG',
+            level: 'warn',
+            message: '[Flow Tab] Không thấy ô upload ảnh frame, tiếp tục với prompt.',
+          });
+        }
       }
     }
 
+    const promptWithHint = roleHint ? `${roleHint} ${req.prompt}` : req.prompt;
     const finalPrompt = switchedTab
-      ? req.prompt
-      : uploadedFrames
-      ? `Generate 1 single 8-second ${req.aspectRatio} cinematic video immediately animating the attached frame without asking follow-up questions or giving options. Motion & action: ${req.prompt}`
-      : `Generate 1 single 8-second ${req.aspectRatio} cinematic video immediately without asking follow-up questions or giving options. Scene & motion: ${req.prompt}`;
+      ? promptWithHint
+      : uploadedMedia
+        ? req.mode === 'ingredients_to_video'
+          ? `Generate 1 single 8-second ${req.aspectRatio} video immediately using the attached character and product ingredient images without asking follow-up questions or giving options. Scene & motion: ${promptWithHint}`
+          : `Generate 1 single 8-second ${req.aspectRatio} cinematic video immediately animating the attached frame without asking follow-up questions or giving options. Motion & action: ${promptWithHint}`
+        : `Generate 1 single 8-second ${req.aspectRatio} cinematic video immediately without asking follow-up questions or giving options. Scene & motion: ${promptWithHint}`;
 
     setPromptValue(promptBox, finalPrompt);
     await sleep(350);

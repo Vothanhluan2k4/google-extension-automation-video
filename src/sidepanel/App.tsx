@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   generateStoryboardWithGemini,
+  generateTikTokAdStoryboardWithGemini,
   type VietnameseVoiceStyle,
 } from '../shared/gemini-planner';
 import { splitScriptToScenes } from '../shared/script-splitter';
@@ -11,6 +12,7 @@ import {
   deleteMediaBlob,
   deleteProject,
   deleteScene,
+  getMediaBlob,
   getProject,
   listProjects,
   listScenes,
@@ -30,6 +32,7 @@ import type {
   RunStatusSnapshot,
   Scene,
   SceneMode,
+  TikTokAdBrief,
   TransitionType,
 } from '../shared/types';
 import { ExportTab } from './components/ExportTab';
@@ -275,6 +278,90 @@ export default function App() {
     }
   };
 
+  const handleGenerateTikTokAd = async (payload: {
+    adBrief: TikTokAdBrief;
+    extraNotes: string;
+    sceneCount: number;
+    defaultMode: SceneMode;
+    defaultTransition: TransitionType;
+    replaceExisting: boolean;
+    voiceStyle: VietnameseVoiceStyle;
+  }) => {
+    if (!activeProject) return;
+    const latestSettings = await loadSettings();
+    setSettings(latestSettings);
+    if (!latestSettings.geminiApiKey.trim()) {
+      showToast('Vui lòng nhập Gemini API Key trước khi tạo kịch bản TikTok.');
+      setTab('settings');
+      return;
+    }
+
+    try {
+      const charBlobs: Blob[] = [];
+      for (const mId of activeProject.characterMediaIds.slice(0, 2)) {
+        const m = await getMediaBlob(mId);
+        if (m) charBlobs.push(m.blob);
+      }
+      const prodBlobs: Blob[] = [];
+      for (const mId of activeProject.productMediaIds.slice(0, 3)) {
+        const m = await getMediaBlob(mId);
+        if (m) prodBlobs.push(m.blob);
+      }
+      const refVideoMedia = activeProject.referenceVideoMediaId
+        ? await getMediaBlob(activeProject.referenceVideoMediaId)
+        : null;
+
+      await handleUpdateProject({ adBrief: payload.adBrief });
+
+      const res = await generateTikTokAdStoryboardWithGemini({
+        apiKey: latestSettings.geminiApiKey,
+        model: latestSettings.geminiModel,
+        adBrief: payload.adBrief,
+        extraNotes: payload.extraNotes,
+        sceneCount: payload.sceneCount,
+        aspectRatio: activeProject.aspectRatio,
+        defaultMode: payload.defaultMode,
+        defaultTransition: payload.defaultTransition,
+        voiceStyle: payload.voiceStyle,
+        characterBlobs: charBlobs,
+        productBlobs: prodBlobs,
+        referenceVideoBlob: refVideoMedia?.blob ?? null,
+      });
+
+      const isDefaultName =
+        activeProject.name === 'Video Google Flow #1' ||
+        activeProject.name.startsWith('Dự án Flow');
+      await handleUpdateProject({
+        stylePrompt: res.stylePrompt,
+        adBrief: payload.adBrief,
+        ...(isDefaultName && res.projectTitle ? { name: res.projectTitle } : {}),
+      });
+
+      if (payload.replaceExisting) {
+        for (const old of scenes) {
+          await deleteScene(old.id);
+        }
+      }
+      for (const sc of res.scenes) {
+        await createScene(activeProject.id, sc);
+      }
+
+      setScenes(await listScenes(activeProject.id));
+      setTab('storyboard');
+      const vidNote =
+        res.videoAnalysisMode === 'inline-video'
+          ? ' (đã phân tích video mẫu)'
+          : res.videoAnalysisMode === 'keyframes'
+            ? ' (đã trích khung hình video mẫu)'
+            : '';
+      showToast(
+        `Đã tạo ${res.scenes.length} cảnh TikTok bằng Gemini Vision${vidNote}! Bấm "Tự Động Chạy Trọn Bộ" để xuất video.`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   return (
     <div className="h-screen flex flex-col bg-[#0B0D12] text-slate-100 overflow-hidden">
       <HeaderBar
@@ -330,22 +417,61 @@ export default function App() {
             onOpenSettings={() => setTab('settings')}
             onSaveQuickGeminiKey={handleSaveQuickGeminiKey}
             onGenerateWithGemini={handleGenerateWithGemini}
+            onGenerateTikTokAd={handleGenerateTikTokAd}
             onUpdateProject={handleUpdateProject}
-            onUploadReferences={async (files) => {
-              const ids = [...activeProject.referenceMediaIds];
+            onUploadCharacters={async (files) => {
+              const ids = [...activeProject.characterMediaIds];
               for (const f of Array.from(files)) {
+                if (ids.length >= 2) {
+                  showToast('Tối đa 2 ảnh Nhân vật để giữ nhận diện khuôn mặt ổn định.');
+                  break;
+                }
                 const m = await saveMediaBlob(f, f.name);
                 ids.push(m.id);
               }
-              await handleUpdateProject({ referenceMediaIds: ids });
+              await handleUpdateProject({ characterMediaIds: ids });
             }}
-            onRemoveReference={async (mediaId) => {
+            onRemoveCharacter={async (mediaId) => {
               await deleteMediaBlob(mediaId);
               await handleUpdateProject({
-                referenceMediaIds: activeProject.referenceMediaIds.filter(
+                characterMediaIds: activeProject.characterMediaIds.filter(
                   (id) => id !== mediaId
                 ),
               });
+            }}
+            onUploadProducts={async (files) => {
+              const ids = [...activeProject.productMediaIds];
+              for (const f of Array.from(files)) {
+                if (ids.length >= 3) {
+                  showToast('Tối đa 3 ảnh Đồ vật / Sản phẩm.');
+                  break;
+                }
+                const m = await saveMediaBlob(f, f.name);
+                ids.push(m.id);
+              }
+              await handleUpdateProject({ productMediaIds: ids });
+            }}
+            onRemoveProduct={async (mediaId) => {
+              await deleteMediaBlob(mediaId);
+              await handleUpdateProject({
+                productMediaIds: activeProject.productMediaIds.filter(
+                  (id) => id !== mediaId
+                ),
+              });
+            }}
+            onUploadReferenceVideo={async (file) => {
+              if (activeProject.referenceVideoMediaId) {
+                await deleteMediaBlob(activeProject.referenceVideoMediaId);
+              }
+              const saved = await saveMediaBlob(file, file.name);
+              await handleUpdateProject({ referenceVideoMediaId: saved.id });
+              showToast('Đã tải lên Video mẫu TikTok.');
+            }}
+            onRemoveReferenceVideo={async () => {
+              if (activeProject.referenceVideoMediaId) {
+                await deleteMediaBlob(activeProject.referenceVideoMediaId);
+              }
+              await handleUpdateProject({ referenceVideoMediaId: null });
             }}
             onUploadBgm={async (file) => {
               if (activeProject.bgmMediaId) {
@@ -366,6 +492,7 @@ export default function App() {
         ) : tab === 'storyboard' ? (
           <StoryboardTab
             scenes={scenes}
+            aspectRatio={activeProject.aspectRatio}
             activeSceneId={runStatus.activeSceneId}
             isBusy={isBusy}
             onAddScene={async () => {
@@ -484,6 +611,10 @@ export default function App() {
           onCancel={() => orchestratorRef.current!.cancel()}
         />
       )}
+
+      <footer className="border-t border-[#22283A] bg-[#0B0D12] px-3 py-1.5 text-center text-[11px] text-slate-400 shrink-0 select-none">
+        Made by <span className="font-medium text-slate-200">Thành Luận</span>
+      </footer>
 
       {toast && (
         <div className="fixed top-14 right-3 z-50 max-w-xs bg-[#181E2E] border border-indigo-500/40 text-slate-100 text-xs px-3 py-2 rounded-lg shadow-xl">

@@ -172,6 +172,120 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+export async function blobToRawBase64(
+  blob: Blob
+): Promise<{ mimeType: string; base64: string }> {
+  const dataUrl = await blobToDataUrl(blob);
+  const commaIdx = dataUrl.indexOf(',');
+  const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  return {
+    mimeType: blob.type || 'application/octet-stream',
+    base64,
+  };
+}
+
+export async function resizeImageBlobForGemini(
+  blob: Blob,
+  maxSide = 1024,
+  quality = 0.84
+): Promise<{ mimeType: string; base64: string }> {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Không đọc được ảnh tham chiếu để phân tích'));
+      el.src = url;
+    });
+    const srcW = img.naturalWidth || img.width || 512;
+    const srcH = img.naturalHeight || img.height || 512;
+    const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
+    const dstW = Math.max(1, Math.round(srcW * scale));
+    const dstH = Math.max(1, Math.round(srcH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d')!;
+    // Fill light neutral background so transparent PNG product cutouts stay crisp for Vision
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, dstW, dstH);
+    ctx.drawImage(img, 0, 0, dstW, dstH);
+
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
+    const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+    return { mimeType: 'image/jpeg', base64 };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export async function extractReferenceVideoFrames(
+  videoBlob: Blob,
+  maxFrames = 8,
+  maxSide = 512
+): Promise<{
+  durationSec: number;
+  width: number;
+  height: number;
+  frames: Array<{ timeSec: number; mimeType: string; base64: string }>;
+}> {
+  const url = URL.createObjectURL(videoBlob);
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.src = url;
+  const unmount = mountOffscreen(video);
+
+  try {
+    const durationSec = await loadVideoElement(
+      video,
+      'Không đọc được video mẫu TikTok để trích khung hình'
+    );
+    const srcW = video.videoWidth || 720;
+    const srcH = video.videoHeight || 1280;
+    const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
+    const dstW = Math.max(1, Math.round(srcW * scale));
+    const dstH = Math.max(1, Math.round(srcH * scale));
+
+    const count = Math.min(maxFrames, Math.max(3, Math.ceil(durationSec / 3)));
+    const startT = Math.min(0.25, durationSec * 0.05);
+    const endT = Math.max(startT, durationSec - 0.15);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d')!;
+
+    const frames: Array<{ timeSec: number; mimeType: string; base64: string }> = [];
+    for (let i = 0; i < count; i++) {
+      const ratio = count === 1 ? 0 : i / (count - 1);
+      const t = startT + (endT - startT) * ratio;
+      await seekVideo(video, t);
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, dstW, dstH);
+      ctx.drawImage(video, 0, 0, dstW, dstH);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+      frames.push({
+        timeSec: Number(t.toFixed(1)),
+        mimeType: 'image/jpeg',
+        base64: dataUrl.slice(dataUrl.indexOf(',') + 1),
+      });
+    }
+
+    return {
+      durationSec: Number(durationSec.toFixed(1)),
+      width: srcW,
+      height: srcH,
+      frames,
+    };
+  } finally {
+    unmount();
+    URL.revokeObjectURL(url);
+  }
+}
+
 export async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
   const res = await fetch(dataUrl);
   return res.blob();
@@ -228,13 +342,17 @@ function drawSubtitle(
   const trimmed = text.trim();
   if (!trimmed) return;
 
-  const fontSize = Math.max(20, Math.round(height * 0.036));
+  const isVertical = height > width;
+  const fontSize = isVertical
+    ? Math.max(24, Math.round(width * 0.044))
+    : Math.max(20, Math.round(height * 0.036));
   ctx.save();
-  ctx.font = `600 ${fontSize}px Inter, system-ui, sans-serif`;
+  ctx.font = `700 ${fontSize}px Inter, system-ui, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  const maxLineWidth = width * 0.84;
+  // Keep TikTok right action icons clear on 9:16 vertical videos
+  const maxLineWidth = width * (isVertical ? 0.78 : 0.84);
   const words = trimmed.split(/\s+/);
   const lines: string[] = [];
   let line = '';
@@ -250,22 +368,29 @@ function drawSubtitle(
   if (line) lines.push(line);
 
   const lineHeight = fontSize * 1.32;
-  const boxH = lines.length * lineHeight + 16;
+  const boxH = lines.length * lineHeight + 18;
   const boxW = Math.min(
     maxLineWidth + 32,
-    Math.max(...lines.map((l) => ctx.measureText(l).width)) + 36
+    Math.max(...lines.map((l) => ctx.measureText(l).width)) + 38
   );
   const boxX = (width - boxW) / 2;
-  const boxY = height - boxH - Math.round(height * 0.05);
+  // TikTok Safe-Zone: lift subtitles ~22% above bottom edge on 9:16 so captions/cart don't cover them
+  const bottomMargin = Math.round(height * (isVertical ? 0.22 : 0.05));
+  const boxY = height - boxH - bottomMargin;
 
-  ctx.fillStyle = 'rgba(8, 10, 16, 0.72)';
+  ctx.fillStyle = isVertical ? 'rgba(8, 10, 16, 0.78)' : 'rgba(8, 10, 16, 0.72)';
   ctx.beginPath();
-  ctx.roundRect(boxX, boxY, boxW, boxH, 10);
+  ctx.roundRect(boxX, boxY, boxW, boxH, 12);
   ctx.fill();
+  if (isVertical) {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
 
   ctx.fillStyle = '#FFFFFF';
   lines.forEach((l, i) => {
-    const ty = boxY + 8 + lineHeight * (i + 0.5);
+    const ty = boxY + 9 + lineHeight * (i + 0.5);
     ctx.fillText(l, width / 2, ty);
   });
   ctx.restore();
@@ -409,7 +534,8 @@ export async function extractLastFrameBlob(videoBlob: Blob): Promise<Blob> {
 export async function generateMockImageBlob(
   prompt: string,
   sceneId: string,
-  aspectRatio: AspectRatio
+  aspectRatio: AspectRatio,
+  refPreviews?: Array<{ blob: Blob; label: string }>
 ): Promise<Blob> {
   const width = aspectRatio === '9:16' ? 720 : 1280;
   const height = aspectRatio === '9:16' ? 1280 : 720;
@@ -443,7 +569,53 @@ export async function generateMockImageBlob(
 
   ctx.fillStyle = '#94A3B8';
   ctx.font = '400 20px Inter, system-ui, sans-serif';
-  ctx.fillText(prompt.slice(0, 72) || 'Scene keyframe', 56, 128);
+  ctx.fillText(prompt.slice(0, 56) || 'Scene keyframe', 56, 128);
+
+  if (refPreviews && refPreviews.length > 0) {
+    const items = refPreviews.slice(0, 3);
+    const cardW = Math.min(220, Math.floor((width - 112 - (items.length - 1) * 16) / items.length));
+    const cardH = Math.round(cardW * 1.15);
+    const startX = Math.round((width - (items.length * cardW + (items.length - 1) * 16)) / 2);
+    const startY = Math.round(height * 0.36);
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const u = URL.createObjectURL(item.blob);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('mock ref load error'));
+          el.src = u;
+        });
+        const cx = startX + i * (cardW + 16);
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(cx, startY, cardW, cardH, 14);
+        ctx.clip();
+        ctx.drawImage(img, cx, startY, cardW, cardH);
+        ctx.restore();
+
+        ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(cx, startY, cardW, cardH, 14);
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(11, 13, 18, 0.8)';
+        ctx.beginPath();
+        ctx.roundRect(cx + 8, startY + 8, Math.min(cardW - 16, 120), 28, 6);
+        ctx.fill();
+        ctx.fillStyle = '#F8FAFC';
+        ctx.font = '600 15px Inter, system-ui, sans-serif';
+        ctx.fillText(item.label, cx + 16, startY + 27);
+      } catch {
+        // Ignore broken ref preview in mock mode
+      } finally {
+        URL.revokeObjectURL(u);
+      }
+    }
+  }
 
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(

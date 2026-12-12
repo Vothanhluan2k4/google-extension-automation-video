@@ -24,9 +24,84 @@ import type {
   PortEvent,
   PortRequest,
   Project,
+  ReferenceMediaPayload,
   RunStatusSnapshot,
   Scene,
 } from '../shared/types';
+
+function inferFileExt(filename: string, mimeType: string): string {
+  const m = filename.toLowerCase().match(/\.(png|jpe?g|webp|gif)$/);
+  if (m) return m[1] === 'jpeg' ? 'jpg' : m[1];
+  if (mimeType.includes('jpeg') || mimeType.includes('jpg')) return 'jpg';
+  if (mimeType.includes('webp')) return 'webp';
+  return 'png';
+}
+
+async function resolveSceneReferenceMedia(
+  project: Project,
+  scene: Scene
+): Promise<{
+  payloads: ReferenceMediaPayload[];
+  mockPreviews: Array<{ blob: Blob; label: string }>;
+}> {
+  const focus = scene.subjectFocus ?? 'both';
+  const charIds = project.characterMediaIds ?? [];
+  const prodIds = project.productMediaIds ?? [];
+
+  type SelectedRef = { mediaId: string; role: 'character' | 'product'; idx: number };
+  const selected: SelectedRef[] = [];
+
+  if (focus === 'product') {
+    prodIds.slice(0, 3).forEach((mediaId, idx) =>
+      selected.push({ mediaId, role: 'product', idx: idx + 1 })
+    );
+  } else if (focus === 'character') {
+    charIds.slice(0, 2).forEach((mediaId, idx) =>
+      selected.push({ mediaId, role: 'character', idx: idx + 1 })
+    );
+  } else {
+    // 'both': guarantee at least 1 character + 1 product before filling up to 3 total slots
+    if (charIds.length > 0 && prodIds.length > 0) {
+      selected.push({ mediaId: charIds[0], role: 'character', idx: 1 });
+      selected.push({ mediaId: prodIds[0], role: 'product', idx: 1 });
+      if (prodIds.length > 1) {
+        selected.push({ mediaId: prodIds[1], role: 'product', idx: 2 });
+      } else if (charIds.length > 1) {
+        selected.push({ mediaId: charIds[1], role: 'character', idx: 2 });
+      }
+    } else if (charIds.length > 0) {
+      charIds.slice(0, 2).forEach((mediaId, idx) =>
+        selected.push({ mediaId, role: 'character', idx: idx + 1 })
+      );
+    } else if (prodIds.length > 0) {
+      prodIds.slice(0, 3).forEach((mediaId, idx) =>
+        selected.push({ mediaId, role: 'product', idx: idx + 1 })
+      );
+    }
+  }
+
+  const payloads: ReferenceMediaPayload[] = [];
+  const mockPreviews: Array<{ blob: Blob; label: string }> = [];
+
+  for (const item of selected) {
+    const media = await getMediaBlob(item.mediaId);
+    if (!media) continue;
+    const ext = inferFileExt(media.filename, media.mimeType);
+    mockPreviews.push({
+      blob: media.blob,
+      label: item.role === 'character' ? `NV #${item.idx}` : `SP #${item.idx}`,
+    });
+    if (project.provider === 'flow-tab') {
+      payloads.push({
+        dataUrl: await blobToDataUrl(media.blob),
+        filename: `${item.role}_${item.idx}.${ext}`,
+        role: item.role,
+      });
+    }
+  }
+
+  return { payloads, mockPreviews };
+}
 
 class PauseRequestedError extends Error {
   constructor(message: string) {
@@ -397,7 +472,10 @@ export class ExtensionOrchestrator {
 
     const afterImages = await listScenes(projectId);
     const neededImages = afterImages.filter(
-      (s, idx) => s.mode !== 'text_to_video' && !(s.mode === 'chain_last_frame' && idx > 0)
+      (s, idx) =>
+        s.mode !== 'text_to_video' &&
+        s.mode !== 'ingredients_to_video' &&
+        !(s.mode === 'chain_last_frame' && idx > 0)
     );
     const hasAnyReadyImage = neededImages.some((s) => Boolean(s.imageMediaId));
     if (neededImages.length > 0 && !hasAnyReadyImage) {
@@ -460,7 +538,7 @@ export class ExtensionOrchestrator {
     const targetSet = sceneIds ? new Set(sceneIds) : null;
     const queue = allScenes.filter((s, idx) => {
       if (targetSet) return targetSet.has(s.id);
-      if (s.mode === 'text_to_video') return false;
+      if (s.mode === 'text_to_video' || s.mode === 'ingredients_to_video') return false;
       if (s.mode === 'chain_last_frame' && idx > 0) return false;
       return !s.imageMediaId || s.status === 'PENDING' || s.status === 'FAILED';
     });
@@ -481,19 +559,6 @@ export class ExtensionOrchestrator {
 
     const settings = await loadSettings();
     const selectors = await loadSelectors();
-
-    const refDataUrls: Array<{ dataUrl: string; filename: string }> = [];
-    if (project.provider === 'flow-tab') {
-      for (const mId of project.referenceMediaIds.slice(0, 3)) {
-        const media = await getMediaBlob(mId);
-        if (media) {
-          refDataUrls.push({
-            dataUrl: await blobToDataUrl(media.blob),
-            filename: media.filename,
-          });
-        }
-      }
-    }
 
     let completed = 0;
     for (const scene of queue) {
@@ -528,19 +593,29 @@ export class ExtensionOrchestrator {
       this.callbacks.onSceneChanged(genState);
 
       try {
+        const { payloads: refDataUrls, mockPreviews } = await resolveSceneReferenceMedia(
+          project,
+          scene
+        );
         const prompt = combinePrompt(
           project.stylePrompt,
           scene.imagePrompt || scene.videoPrompt
         );
         const startBlob =
           project.provider === 'mock-local'
-            ? await generateMockImageBlob(prompt, scene.id, project.aspectRatio)
+            ? await generateMockImageBlob(
+                prompt,
+                scene.id,
+                project.aspectRatio,
+                mockPreviews
+              )
             : await runOnFlowTab(
                 {
                   type: 'RUN_IMAGE',
                   requestId: newId(),
                   prompt,
                   aspectRatio: project.aspectRatio,
+                  subjectFocus: scene.subjectFocus,
                   referenceDataUrls: refDataUrls,
                   selectors,
                   timeoutMs: settings.imageTimeoutMs,
@@ -555,13 +630,19 @@ export class ExtensionOrchestrator {
           const endPrompt = combinePrompt(project.stylePrompt, scene.endImagePrompt);
           const endBlob =
             project.provider === 'mock-local'
-              ? await generateMockImageBlob(endPrompt, scene.id + '_end', project.aspectRatio)
+              ? await generateMockImageBlob(
+                  endPrompt,
+                  scene.id + '_end',
+                  project.aspectRatio,
+                  mockPreviews
+                )
               : await runOnFlowTab(
                   {
                     type: 'RUN_IMAGE',
                     requestId: newId(),
                     prompt: endPrompt,
                     aspectRatio: project.aspectRatio,
+                    subjectFocus: scene.subjectFocus,
                     referenceDataUrls: refDataUrls,
                     selectors,
                     timeoutMs: settings.imageTimeoutMs,
@@ -668,19 +749,6 @@ export class ExtensionOrchestrator {
     const settings = await loadSettings();
     const selectors = await loadSelectors();
 
-    const refDataUrls: Array<{ dataUrl: string; filename: string }> = [];
-    if (project.provider === 'flow-tab') {
-      for (const mId of project.referenceMediaIds.slice(0, 3)) {
-        const media = await getMediaBlob(mId);
-        if (media) {
-          refDataUrls.push({
-            dataUrl: await blobToDataUrl(media.blob),
-            filename: media.filename,
-          });
-        }
-      }
-    }
-
     let completed = 0;
     for (const scene of queue) {
       if (this.cancelRequested) {
@@ -739,6 +807,10 @@ export class ExtensionOrchestrator {
       this.callbacks.onSceneChanged(genState);
 
       try {
+        const { payloads: refDataUrls, mockPreviews } = await resolveSceneReferenceMedia(
+          project,
+          scene
+        );
         const prompt = combinePrompt(
           project.stylePrompt,
           scene.videoPrompt || scene.imagePrompt
@@ -750,11 +822,20 @@ export class ExtensionOrchestrator {
         let ext: 'mp4' | 'webm' = 'mp4';
 
         if (project.provider === 'mock-local') {
+          let mockFrameBlob = startMedia?.blob ?? null;
+          if (!mockFrameBlob && mockPreviews.length > 0) {
+            mockFrameBlob = await generateMockImageBlob(
+              prompt,
+              scene.id + '_ing',
+              project.aspectRatio,
+              mockPreviews
+            );
+          }
           const res = await generateMockVideoBlob({
             prompt,
             sceneId: scene.id,
             aspectRatio: project.aspectRatio,
-            startFrameBlob: startMedia?.blob ?? null,
+            startFrameBlob: mockFrameBlob,
           });
           videoBlob = res.blob;
           ext = res.ext;
@@ -766,6 +847,7 @@ export class ExtensionOrchestrator {
               mode: scene.mode,
               prompt,
               aspectRatio: project.aspectRatio,
+              subjectFocus: scene.subjectFocus,
               startFrameDataUrl: startMedia
                 ? {
                     dataUrl: await blobToDataUrl(startMedia.blob),

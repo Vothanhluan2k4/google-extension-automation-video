@@ -125,8 +125,10 @@ async function main() {
     });
     await page.setViewportSize({ width: 440, height: 860 });
 
-    // Mock Gemini REST API endpoint: fail 1st request with 503 high demand, succeed on automatic retry
+    // Mock Gemini REST API endpoint: fail 1st request with 503 high demand, succeed on automatic retry;
+    // also inspect multimodal TikTok Ad requests (Character + Product + Reference Video).
     let geminiGenerateCalls = 0;
+    let lastTikTokGeminiInspection = null;
     await context.route('https://generativelanguage.googleapis.com/**', async (route) => {
       const reqUrl = route.request().url();
       if (!reqUrl.includes(':generateContent')) {
@@ -165,6 +167,81 @@ async function main() {
               message:
                 'This model is currently experiencing high demand. Spikes in demand are usually temporary.',
             },
+          }),
+        });
+        return;
+      }
+
+      const reqBody = route.request().postDataJSON();
+      const parts = reqBody?.contents?.[0]?.parts ?? [];
+      const inlineParts = parts.filter((p) => p?.inlineData);
+      const joinedText = parts.map((p) => p?.text || '').join('\n');
+
+      if (inlineParts.length > 0 && joinedText.includes('TikTok Product Ad')) {
+        lastTikTokGeminiInspection = {
+          imagePartsCount: inlineParts.filter((p) =>
+            String(p.inlineData?.mimeType || '').startsWith('image/')
+          ).length,
+          videoPartsCount: inlineParts.filter((p) =>
+            String(p.inlineData?.mimeType || '').startsWith('video/')
+          ).length,
+          hasCharacterLabel: joinedText.includes('CHARACTER / MODEL REFERENCE IMAGE'),
+          hasProductLabel: joinedText.includes('PRODUCT / OBJECT REFERENCE IMAGE'),
+          hasRefVideoLabel: joinedText.includes('REFERENCE TIKTOK VIDEO'),
+        };
+
+        const tiktokPayload = {
+          projectTitle: 'TikTok Ads — Son Kem Lì Velvet',
+          stylePrompt:
+            'Authentic Vietnamese TikTok creator portrait, exact Velvet matte lipstick tube, crisp 9:16 vertical UGC lighting',
+          scenes: [
+            {
+              title: 'Cảnh 1: Hook gây tò mò 3 giây đầu',
+              adBeat: 'hook',
+              subjectFocus: 'both',
+              imagePrompt:
+                'Young Vietnamese creator holding the exact Velvet lipstick tube near cheek, bright natural 9:16 vertical framing',
+              videoPrompt:
+                'Creator leans slightly toward camera holding lipstick with excited expression',
+              narration: 'Tìm được thỏi son kem lì đánh cả ngày không trôi siêu mê luôn!',
+              transition: 'cut',
+            },
+            {
+              title: 'Cảnh 2: Cận cảnh chất son B-roll',
+              adBeat: 'demo',
+              subjectFocus: 'product',
+              imagePrompt:
+                'Macro commercial shot of the exact Velvet matte lipstick tube opened on clean vanity, crisp label visible',
+              videoPrompt:
+                'Smooth macro orbit highlighting velvety texture and packaging details',
+              narration: 'Chất son mịn như nhung, lên màu chuẩn ngay lần quẹt đầu tiên.',
+              transition: 'cut',
+            },
+            {
+              title: 'Cảnh 3: Chốt đơn giỏ hàng TikTok',
+              adBeat: 'cta',
+              subjectFocus: 'both',
+              imagePrompt:
+                'Smiling Vietnamese creator showing the exact Velvet lipstick clearly toward lens in 9:16 safe zone',
+              videoPrompt:
+                'Creator gestures warmly presenting lipstick toward camera with confident smile',
+              narration: 'Bấm ngay giỏ hàng góc trái đang giảm giá cực hời nha!',
+              transition: 'cut',
+            },
+          ],
+        };
+
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [{ text: JSON.stringify(tiktokPayload) }],
+                },
+              },
+            ],
           }),
         });
         return;
@@ -298,6 +375,103 @@ async function main() {
     assert.ok(
       Number.isFinite(videoStats.duration) && videoStats.duration > 4,
       `Expected duration > 4s, got ${videoStats.duration}`
+    );
+
+    // Grab the real assembled video bytes to reuse as a genuine Reference TikTok Video sample (Option B)
+    const sampleVideoBase64 = await finalVideoEl.evaluate(async (vid) => {
+      const res = await fetch(vid.currentSrc || vid.src);
+      const blob = await res.blob();
+      return await new Promise((resolve) => {
+        const fr = new FileReader();
+        fr.onloadend = () => resolve(String(fr.result || ''));
+        fr.readAsDataURL(blob);
+      });
+    });
+    const sampleVideoBuffer = Buffer.from(
+      sampleVideoBase64.slice(sampleVideoBase64.indexOf(',') + 1),
+      'base64'
+    );
+
+    // Verify TikTok Product Ad Mode (Option A: Character + Product + Option B: Reference TikTok Video -> 9:16 export)
+    await page.getByRole('button', { name: 'Kịch bản' }).click();
+    await page.getByRole('button', { name: 'Quảng cáo TikTok' }).click();
+    const ratioSelectVal = await page
+      .locator('select')
+      .filter({ has: page.locator('option[value="9:16"]') })
+      .first()
+      .inputValue();
+    assert.equal(ratioSelectVal, '9:16', 'TikTok Ad mode must auto-switch aspectRatio to 9:16');
+
+    await page
+      .locator('input[data-testid="character-upload-input"]')
+      .setInputFiles(path.join(ROOT_DIR, 'public/icons/icon128.png'));
+    await page
+      .locator('input[data-testid="product-upload-input"]')
+      .setInputFiles(path.join(ROOT_DIR, 'public/icons/icon48.png'));
+    await page.locator('input[data-testid="ref-video-upload-input"]').setInputFiles({
+      name: 'tiktok-sample.mp4',
+      mimeType: 'video/mp4',
+      buffer: sampleVideoBuffer,
+    });
+    await page.waitForSelector('text=Đã gắn Video mẫu TikTok', { timeout: 5_000 });
+
+    await page
+      .locator('input[placeholder*="Để trống AI tự đọc từ ảnh"]')
+      .fill('Son kem lì Velvet');
+    await page
+      .locator('textarea[placeholder*="Giữ lạnh 12h"]')
+      .fill('Bền màu 12h, tặng cọ, giảm 40%');
+    await page.getByRole('button', { name: /Tạo kịch bản TikTok/ }).click();
+
+    await page.waitForSelector('text=HOOK', { timeout: 10_000 });
+    await page.waitForSelector('text=DEMO', { timeout: 10_000 });
+    await page.waitForSelector('text=CTA', { timeout: 10_000 });
+    assert.ok(lastTikTokGeminiInspection, 'Expected Gemini Vision multimodal request for TikTok Ad');
+    assert.ok(
+      lastTikTokGeminiInspection.imagePartsCount >= 2,
+      `Expected >= 2 image inlineData parts (Character + Product), got ${lastTikTokGeminiInspection.imagePartsCount}`
+    );
+    assert.ok(
+      lastTikTokGeminiInspection.videoPartsCount >= 1 ||
+        lastTikTokGeminiInspection.imagePartsCount >= 5,
+      `Expected reference video inlineData or extracted keyframes, got ${JSON.stringify(lastTikTokGeminiInspection)}`
+    );
+    assert.equal(lastTikTokGeminiInspection.hasCharacterLabel, true);
+    assert.equal(lastTikTokGeminiInspection.hasProductLabel, true);
+    assert.equal(lastTikTokGeminiInspection.hasRefVideoLabel, true);
+
+    const focusSelectCount = await page.locator('select[aria-label="Đối tượng tham chiếu"]').count();
+    assert.equal(focusSelectCount, 3, 'Expected per-scene subjectFocus selector on all 3 TikTok scenes');
+
+    // Run 1-click Full Auto in 9:16 TikTok mode and verify vertical assembled output
+    await page.getByRole('button', { name: /Tự Động Chạy Trọn Bộ/ }).click();
+    await page
+      .getByText('Video Hoàn Chỉnh', { exact: true })
+      .waitFor({ state: 'visible', timeout: 60_000 });
+    await page.waitForTimeout(400);
+    const tiktokVideoStats = await page
+      .locator('video')
+      .first()
+      .evaluate(async (vid) => {
+        if (vid.readyState < 1) {
+          await new Promise((r) => {
+            vid.onloadedmetadata = r;
+            setTimeout(r, 4000);
+          });
+        }
+        return {
+          videoWidth: vid.videoWidth,
+          videoHeight: vid.videoHeight,
+          duration: vid.duration,
+        };
+      });
+    assert.ok(
+      tiktokVideoStats.videoHeight > tiktokVideoStats.videoWidth,
+      `Expected 9:16 vertical video (height > width), got ${JSON.stringify(tiktokVideoStats)}`
+    );
+    console.log(
+      '5b. Verified TikTok Product Ad (Character + Product + Reference Video -> Gemini Vision -> 9:16 export):',
+      tiktokVideoStats
     );
 
     // Verify dist/content.js executes cleanly on a mock Vietnamese Flow project DOM:
@@ -671,6 +845,197 @@ async function main() {
       'Visible interactive CAPTCHA challenge frame MUST trigger CAPTCHA pause'
     );
     console.log('6. Verified dist/content.js composer targeting, zero chip clicks, and CAPTCHA checks');
+
+    // 7. Verify dist/content.js multi-role (Character + Product) upload, stale attachment cleanup & ingredients_to_video
+    const tiktokFlowPage = await context.newPage();
+    tiktokFlowPage.on('pageerror', (err) => pageErrors.push(err.message));
+    await tiktokFlowPage.setContent(`
+      <html><body>
+        <div id="tabs">
+          <button id="tab-ingredients" type="button">Ingredients to Video</button>
+        </div>
+        <main id="gallery"></main>
+        <div id="composer" style="width:360px;height:480px;position:relative;display:flex;flex-direction:column;justify-content:space-between;">
+          <div id="attachments-row" style="display:flex;gap:8px;">
+            <div id="stale-chip" style="position:relative;width:48px;height:48px;">
+              <img id="stale-thumb" width="44" height="44" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" />
+              <button id="btn-remove-stale" type="button" aria-label="Remove attachment" style="width:16px;height:16px;">×</button>
+            </div>
+          </div>
+          <textarea id="flow-prompt" placeholder="Bạn muốn tạo gì?" style="width:100%;height:300px;"></textarea>
+          <button id="btn-clear" type="button" style="position:absolute;top:8px;right:8px;width:28px;height:28px;">×</button>
+          <input id="flow-file-input" type="file" multiple style="display:none;" />
+          <div id="composer-footer" style="display:flex;justify-content:space-between;align-items:center;">
+            <button id="btn-attach" type="button" style="width:32px;height:32px;">+</button>
+            <div id="btn-send" role="button" tabindex="0" style="width:36px;height:36px;">→</div>
+          </div>
+        </div>
+      </body></html>
+    `);
+    await tiktokFlowPage.evaluate(() => {
+      window.__staleRemoved = 0;
+      window.__clearClicks = 0;
+      window.__ingredientsTabClicks = 0;
+      window.__uploadedFilenames = [];
+      window.__lastSentPrompt = '';
+
+      document.getElementById('btn-remove-stale').addEventListener('click', () => {
+        window.__staleRemoved++;
+        document.getElementById('stale-chip')?.remove();
+      });
+      document.getElementById('btn-clear').addEventListener('click', () => {
+        window.__clearClicks++;
+      });
+      document.getElementById('tab-ingredients').addEventListener('click', () => {
+        window.__ingredientsTabClicks++;
+      });
+      document.getElementById('flow-file-input').addEventListener('change', (e) => {
+        const files = Array.from(e.target.files || []);
+        window.__uploadedFilenames.push(files.map((f) => f.name));
+      });
+      document.getElementById('btn-send').addEventListener('click', () => {
+        const promptEl = document.getElementById('flow-prompt');
+        window.__lastSentPrompt = promptEl.value;
+        promptEl.value = '';
+        if (window.__nextResultKind === 'video') {
+          const vid = document.createElement('video');
+          vid.src = 'https://storage.googleapis.com/flow-test/tiktok-ingredients.mp4';
+          document.getElementById('gallery').appendChild(vid);
+        } else {
+          const canvas = document.createElement('canvas');
+          canvas.width = 256;
+          canvas.height = 440;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ec4899';
+          ctx.fillRect(0, 0, 256, 440);
+          const img = document.createElement('img');
+          img.src = canvas.toDataURL('image/png');
+          document.getElementById('gallery').appendChild(img);
+        }
+      });
+
+      window.chrome = {
+        runtime: {
+          sendMessage: () => Promise.resolve({ ok: true }),
+          onMessage: { addListener: () => {} },
+          onConnect: {
+            addListener(fn) {
+              window.__testOnConnect = fn;
+            },
+          },
+        },
+      };
+    });
+    await tiktokFlowPage.addScriptTag({ path: path.join(DIST_DIR, 'content.js') });
+
+    const multiRefRes = await tiktokFlowPage.evaluate(async () => {
+      const tinyPng =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      const baseSelectors = {
+        flowUrl: 'https://flow.google.com/?pli=1',
+        newProjectButton: [],
+        imageModeTab: [],
+        videoModeTab: [],
+        framesToVideoTab: [],
+        ingredientsTab: ['button:has-text("Ingredients to Video")'],
+        promptTextarea: ['textarea[placeholder*="Bạn muốn tạo gì" i]'],
+        attachButton: ['button:has-text("+")'],
+        fileUploadInput: ['input[type="file"]'],
+        aspectRatioButton: [],
+        aspect16x9Option: [],
+        aspect9x16Option: [],
+        generateButton: ['#btn-send'],
+        generatingIndicator: [],
+        latestResultMedia: ['video[src]', 'main img'],
+        downloadButton: [],
+        errorToast: [],
+      };
+
+      const sendPortMsg = (msg) =>
+        new Promise((resolve) => {
+          const port = {
+            name: 'flow-automation',
+            onMessage: {
+              addListener(cb) {
+                port._onMessage = cb;
+              },
+            },
+            postMessage(ev) {
+              if (ev.type === 'DONE' || ev.type === 'ERROR' || ev.type === 'PAUSE_FOR_USER') {
+                resolve(ev);
+              }
+            },
+          };
+          window.__testOnConnect(port);
+          port._onMessage(msg);
+        });
+
+      window.__nextResultKind = 'image';
+      const imgEv = await sendPortMsg({
+        type: 'RUN_IMAGE',
+        requestId: 'tiktok-img-1',
+        prompt: 'Creator holding Velvet lipstick in 9:16',
+        aspectRatio: '9:16',
+        subjectFocus: 'both',
+        referenceDataUrls: [
+          { dataUrl: tinyPng, filename: 'character_1.png', role: 'character' },
+          { dataUrl: tinyPng, filename: 'product_1.png', role: 'product' },
+        ],
+        timeoutMs: 10000,
+        selectors: baseSelectors,
+      });
+      const imgPromptSent = window.__lastSentPrompt;
+
+      window.__nextResultKind = 'video';
+      const vidEv = await sendPortMsg({
+        type: 'RUN_VIDEO',
+        requestId: 'tiktok-ing-1',
+        mode: 'ingredients_to_video',
+        prompt: 'Creator smiles and presents Velvet lipstick',
+        aspectRatio: '9:16',
+        subjectFocus: 'both',
+        referenceDataUrls: [
+          { dataUrl: tinyPng, filename: 'character_1.png', role: 'character' },
+          { dataUrl: tinyPng, filename: 'product_1.png', role: 'product' },
+        ],
+        timeoutMs: 10000,
+        selectors: baseSelectors,
+      });
+
+      return {
+        imgEv,
+        vidEv,
+        imgPromptSent,
+        staleRemoved: window.__staleRemoved,
+        clearClicks: window.__clearClicks,
+        ingredientsTabClicks: window.__ingredientsTabClicks,
+        uploadedFilenames: window.__uploadedFilenames,
+      };
+    });
+
+    assert.equal(multiRefRes.imgEv.type, 'DONE');
+    assert.equal(multiRefRes.vidEv.type, 'DONE');
+    assert.equal(multiRefRes.staleRemoved, 1, 'Expected stale attachment chip to be cleared before upload');
+    assert.equal(multiRefRes.clearClicks, 0, 'Prompt clear button must NEVER be clicked by attachment cleanup');
+    assert.equal(multiRefRes.ingredientsTabClicks, 1, 'Expected ingredients_to_video to click Ingredients tab');
+    assert.deepEqual(
+      multiRefRes.uploadedFilenames[0],
+      ['character_1.png', 'product_1.png'],
+      'Expected both character and product reference files uploaded for RUN_IMAGE'
+    );
+    assert.deepEqual(
+      multiRefRes.uploadedFilenames[1],
+      ['character_1.png', 'product_1.png'],
+      'Expected both character and product ingredient files uploaded for ingredients_to_video'
+    );
+    assert.ok(
+      multiRefRes.imgPromptSent.includes('character reference image') &&
+        multiRefRes.imgPromptSent.includes('product/object'),
+      'Expected role preservation hint in RUN_IMAGE prompt'
+    );
+    console.log(
+      '7. Verified dist/content.js stale attachment cleanup, Character+Product upload, and Ingredients to Video mode'
+    );
 
     assert.equal(pageErrors.length, 0, `Page errors detected: ${pageErrors.join('; ')}`);
     console.log('CHROME EXTENSION E2E TEST PASSED!');

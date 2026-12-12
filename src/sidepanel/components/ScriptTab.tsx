@@ -1,19 +1,32 @@
 import { useEffect, useState } from 'react';
 import {
   FileText,
+  Film,
   ImagePlus,
   KeyRound,
   Loader2,
   Music,
+  Package,
+  ShoppingBag,
   Sparkles,
   Trash2,
+  UserRound,
   Wand2,
 } from 'lucide-react';
 import {
+  TIKTOK_AD_FORMAT_OPTIONS,
   VIETNAMESE_VOICE_OPTIONS,
   type VietnameseVoiceStyle,
 } from '../../shared/gemini-planner';
-import type { Project, ProviderType, SceneMode, TransitionType } from '../../shared/types';
+import type {
+  Project,
+  ProjectMode,
+  ProviderType,
+  SceneMode,
+  TikTokAdBrief,
+  TikTokAdFormat,
+  TransitionType,
+} from '../../shared/types';
 import { useMediaUrl } from '../useMediaUrl';
 
 interface ScriptTabProps {
@@ -30,9 +43,22 @@ interface ScriptTabProps {
     replaceExisting: boolean;
     voiceStyle: VietnameseVoiceStyle;
   }) => Promise<void>;
+  onGenerateTikTokAd: (payload: {
+    adBrief: TikTokAdBrief;
+    extraNotes: string;
+    sceneCount: number;
+    defaultMode: SceneMode;
+    defaultTransition: TransitionType;
+    replaceExisting: boolean;
+    voiceStyle: VietnameseVoiceStyle;
+  }) => Promise<void>;
   onUpdateProject: (patch: Partial<Project>) => Promise<void>;
-  onUploadReferences: (files: FileList) => Promise<void>;
-  onRemoveReference: (mediaId: string) => Promise<void>;
+  onUploadCharacters: (files: FileList) => Promise<void>;
+  onRemoveCharacter: (mediaId: string) => Promise<void>;
+  onUploadProducts: (files: FileList) => Promise<void>;
+  onRemoveProduct: (mediaId: string) => Promise<void>;
+  onUploadReferenceVideo: (file: File) => Promise<void>;
+  onRemoveReferenceVideo: () => Promise<void>;
   onUploadBgm: (file: File) => Promise<void>;
   onRemoveBgm: () => Promise<void>;
   onImportScript: (payload: {
@@ -52,22 +78,93 @@ Cảnh 3: Nhân vật bước lên tàu điện cao tốc xuyên qua làn sươn
 
 function RefThumb({
   mediaId,
+  badge,
+  badgeClass,
   onRemove,
 }: {
   mediaId: string;
+  badge?: string;
+  badgeClass?: string;
   onRemove: (id: string) => void;
 }) {
   const url = useMediaUrl(mediaId);
   return (
     <div className="relative group rounded-lg overflow-hidden border border-[#262E43] aspect-square bg-[#161B28]">
-      {url && <img src={url} alt="ref" className="w-full h-full object-cover" />}
+      {url && <img src={url} alt={badge || 'ref'} className="w-full h-full object-cover" />}
+      {badge && (
+        <span
+          className={`absolute bottom-1 left-1 px-1 py-0.5 rounded text-[9px] font-semibold leading-none ${
+            badgeClass || 'bg-black/75 text-slate-100'
+          }`}
+        >
+          {badge}
+        </span>
+      )}
       <button
+        type="button"
         onClick={() => onRemove(mediaId)}
         title="Xóa ảnh tham chiếu"
         className="absolute top-1 right-1 p-1 rounded bg-black/75 text-slate-200 hover:text-rose-400 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
       >
         <Trash2 className="w-3 h-3" />
       </button>
+    </div>
+  );
+}
+
+function RefVideoPreview({
+  mediaId,
+  onReplace,
+  onRemove,
+}: {
+  mediaId: string;
+  onReplace: (file: File) => void;
+  onRemove: () => void;
+}) {
+  const url = useMediaUrl(mediaId);
+  return (
+    <div className="flex items-center gap-2.5 p-2 rounded-lg border border-pink-500/30 bg-[#0D111C]">
+      <div className="w-12 h-16 rounded-md overflow-hidden bg-black border border-[#262E43] shrink-0 flex items-center justify-center">
+        {url ? (
+          <video src={url} muted playsInline controls className="w-full h-full object-cover" />
+        ) : (
+          <Film className="w-4 h-4 text-slate-500" />
+        )}
+      </div>
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="text-[11px] font-medium text-pink-200 truncate">
+          Đã gắn Video mẫu TikTok
+        </div>
+        <div className="text-[10px] text-slate-400 leading-snug">
+          Gemini sẽ học nhịp cắt, góc máy &amp; hook rồi dựng lại với Nhân vật + Sản phẩm của bạn.
+        </div>
+        <div className="flex items-center gap-1.5 pt-0.5">
+          <label className="px-2 py-0.5 rounded bg-[#1B2235] hover:bg-[#252E47] border border-[#2F3A59] text-[10px] text-slate-200 cursor-pointer">
+            Đổi video
+            <input
+              type="file"
+              accept="video/*"
+              data-testid="ref-video-upload-input"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) {
+                  onReplace(f);
+                  e.target.value = '';
+                }
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            onClick={onRemove}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#2B344D] text-[10px] text-slate-400 hover:text-rose-400 cursor-pointer"
+          >
+            <Trash2 className="w-2.5 h-2.5" />
+            <span>Xóa</span>
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -79,9 +176,14 @@ export function ScriptTab({
   onOpenSettings,
   onSaveQuickGeminiKey,
   onGenerateWithGemini,
+  onGenerateTikTokAd,
   onUpdateProject,
-  onUploadReferences,
-  onRemoveReference,
+  onUploadCharacters,
+  onRemoveCharacter,
+  onUploadProducts,
+  onRemoveProduct,
+  onUploadReferenceVideo,
+  onRemoveReferenceVideo,
   onUploadBgm,
   onRemoveBgm,
   onImportScript,
@@ -96,6 +198,31 @@ export function ScriptTab({
   const [savingQuickKey, setSavingQuickKey] = useState(false);
   const [generatingAi, setGeneratingAi] = useState(false);
 
+  // TikTok Ad brief state synced with active project
+  const [productName, setProductName] = useState(project.adBrief.productName);
+  const [productHighlights, setProductHighlights] = useState(
+    project.adBrief.productHighlights
+  );
+  const [ctaText, setCtaText] = useState(project.adBrief.ctaText);
+  const [adFormat, setAdFormat] = useState<TikTokAdFormat>(project.adBrief.adFormat);
+  const [extraNotes, setExtraNotes] = useState('');
+  const [tiktokTransition, setTiktokTransition] = useState<TransitionType>('cut');
+  const [tiktokVoiceStyle, setTiktokVoiceStyle] =
+    useState<VietnameseVoiceStyle>('vn-tiktok-energetic');
+
+  useEffect(() => {
+    setProductName(project.adBrief.productName);
+    setProductHighlights(project.adBrief.productHighlights);
+    setCtaText(project.adBrief.ctaText);
+    setAdFormat(project.adBrief.adFormat);
+  }, [
+    project.id,
+    project.adBrief.productName,
+    project.adBrief.productHighlights,
+    project.adBrief.ctaText,
+    project.adBrief.adFormat,
+  ]);
+
   const [styleDraft, setStyleDraft] = useState(project.stylePrompt);
   useEffect(() => {
     setStyleDraft(project.stylePrompt);
@@ -106,6 +233,32 @@ export function ScriptTab({
   const [defaultTransition, setDefaultTransition] = useState<TransitionType>('fade');
   const [replaceExisting, setReplaceExisting] = useState(false);
   const [importing, setImporting] = useState(false);
+
+  const isTikTokMode = project.projectMode === 'tiktok-ad';
+
+  const handleSwitchProjectMode = async (mode: ProjectMode) => {
+    if (mode === project.projectMode) return;
+    if (mode === 'tiktok-ad') {
+      await onUpdateProject({
+        projectMode: 'tiktok-ad',
+        aspectRatio: '9:16',
+      });
+    } else {
+      await onUpdateProject({ projectMode: 'general' });
+    }
+  };
+
+  const persistAdBriefPatch = (patch: Partial<TikTokAdBrief>) => {
+    void onUpdateProject({
+      adBrief: {
+        productName,
+        productHighlights,
+        ctaText,
+        adFormat,
+        ...patch,
+      },
+    });
+  };
 
   const handleQuickKeySave = async () => {
     const trimmed = quickKey.trim();
@@ -130,6 +283,35 @@ export function ScriptTab({
         defaultTransition: aiTransition,
         replaceExisting: aiReplace,
         voiceStyle: aiVoiceStyle,
+      });
+    } finally {
+      setGeneratingAi(false);
+    }
+  };
+
+  const canGenerateTikTok =
+    project.characterMediaIds.length > 0 ||
+    project.productMediaIds.length > 0 ||
+    Boolean(productName.trim() || productHighlights.trim() || extraNotes.trim());
+
+  const handleTikTokAdGenerate = async () => {
+    if (!canGenerateTikTok) return;
+    setGeneratingAi(true);
+    try {
+      const brief: TikTokAdBrief = {
+        productName: productName.trim(),
+        productHighlights: productHighlights.trim(),
+        ctaText: ctaText.trim(),
+        adFormat,
+      };
+      await onGenerateTikTokAd({
+        adBrief: brief,
+        extraNotes: extraNotes.trim(),
+        sceneCount,
+        defaultMode: aiMode,
+        defaultTransition: tiktokTransition,
+        replaceExisting: aiReplace,
+        voiceStyle: tiktokVoiceStyle,
       });
     } finally {
       setGeneratingAi(false);
@@ -161,6 +343,7 @@ export function ScriptTab({
         </label>
         <div className="grid grid-cols-2 bg-[#161B28] border border-[#262E43] rounded-lg p-0.5 text-xs">
           <button
+            type="button"
             onClick={() => onUpdateProject({ provider: 'flow-tab' as ProviderType })}
             disabled={isBusy}
             className={`py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
@@ -172,6 +355,7 @@ export function ScriptTab({
             Google Flow Tab
           </button>
           <button
+            type="button"
             onClick={() => onUpdateProject({ provider: 'mock-local' as ProviderType })}
             disabled={isBusy}
             className={`py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
@@ -185,28 +369,74 @@ export function ScriptTab({
         </div>
       </section>
 
-      {/* Gemini AI Storyboard Generator */}
-      <section className="rounded-xl border border-indigo-500/35 bg-gradient-to-b from-indigo-950/35 to-[#121726] p-3 space-y-2.5">
+      {/* Gemini AI Storyboard Generator (General + TikTok Product Ad Mode) */}
+      <section
+        className={`rounded-xl border p-3 space-y-2.5 ${
+          isTikTokMode
+            ? 'border-pink-500/40 bg-gradient-to-b from-pink-950/30 via-[#151526] to-[#121726]'
+            : 'border-indigo-500/35 bg-gradient-to-b from-indigo-950/35 to-[#121726]'
+        }`}
+      >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
-            <Wand2 className="w-3.5 h-3.5 text-indigo-400" />
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-200">
-              Đề xuất cảnh tự động bằng Gemini AI
+            {isTikTokMode ? (
+              <ShoppingBag className="w-3.5 h-3.5 text-pink-400" />
+            ) : (
+              <Wand2 className="w-3.5 h-3.5 text-indigo-400" />
+            )}
+            <span
+              className={`text-[11px] font-semibold uppercase tracking-wider ${
+                isTikTokMode ? 'text-pink-200' : 'text-indigo-200'
+              }`}
+            >
+              {isTikTokMode
+                ? 'Quảng cáo TikTok (Nhân vật + Sản phẩm)'
+                : 'Đề xuất cảnh tự động bằng Gemini AI'}
             </span>
           </div>
           {hasGeminiKey ? (
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 shrink-0">
               Đã có Key
             </span>
           ) : (
             <button
               type="button"
               onClick={onOpenSettings}
-              className="text-[10px] text-amber-300 hover:text-amber-200 underline cursor-pointer"
+              className="text-[10px] text-amber-300 hover:text-amber-200 underline cursor-pointer shrink-0"
             >
               Mở Cài đặt
             </button>
           )}
+        </div>
+
+        {/* Mode selector: General vs TikTok Product Ad */}
+        <div className="grid grid-cols-2 bg-[#0B0F1A] border border-[#252D44] rounded-lg p-0.5 text-[11px]">
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void handleSwitchProjectMode('general')}
+            className={`inline-flex items-center justify-center gap-1 py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+              !isTikTokMode
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Wand2 className="w-3 h-3" />
+            <span>Kịch bản thường</span>
+          </button>
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void handleSwitchProjectMode('tiktok-ad')}
+            className={`inline-flex items-center justify-center gap-1 py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+              isTikTokMode
+                ? 'bg-gradient-to-r from-pink-600 to-violet-600 text-white'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <ShoppingBag className="w-3 h-3" />
+            <span>Quảng cáo TikTok</span>
+          </button>
         </div>
 
         {!hasGeminiKey && (
@@ -235,101 +465,427 @@ export function ScriptTab({
           </div>
         )}
 
-        <div>
-          <label className="block text-[11px] text-slate-300 mb-1">
-            Chủ đề / Ý tưởng video
-          </label>
-          <textarea
-            rows={2}
-            value={topic}
-            onChange={(e) => setTopic(e.target.value)}
-            placeholder="Nhập chủ đề... VD: Khám phá Sài Gòn về đêm phong cách cyberpunk"
-            className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
-          />
-        </div>
+        {!isTikTokMode ? (
+          <>
+            <div>
+              <label className="block text-[11px] text-slate-300 mb-1">
+                Chủ đề / Ý tưởng video
+              </label>
+              <textarea
+                rows={2}
+                value={topic}
+                onChange={(e) => setTopic(e.target.value)}
+                placeholder="Nhập chủ đề... VD: Khám phá Sài Gòn về đêm phong cách cyberpunk"
+                className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
+              />
+            </div>
 
-        <div className="grid grid-cols-3 gap-1.5">
-          <div>
-            <label className="block text-[10px] text-slate-400 mb-0.5">Số cảnh</label>
-            <select
-              value={sceneCount}
-              onChange={(e) => setSceneCount(Number(e.target.value))}
-              className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-1.5 py-1 text-[11px] text-slate-200"
+            <div className="grid grid-cols-3 gap-1.5">
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">Số cảnh</label>
+                <select
+                  value={sceneCount}
+                  onChange={(e) => setSceneCount(Number(e.target.value))}
+                  className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-1.5 py-1 text-[11px] text-slate-200"
+                >
+                  {[3, 4, 5, 6, 8, 10, 12].map((n) => (
+                    <option key={n} value={n}>
+                      {n} cảnh
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">Kiểu tạo</label>
+                <select
+                  value={aiMode}
+                  onChange={(e) => setAiMode(e.target.value as SceneMode)}
+                  className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-1.5 py-1 text-[11px] text-slate-200"
+                >
+                  <option value="image_to_video">Ảnh → Video</option>
+                  <option value="chain_last_frame">Nối frame cuối</option>
+                  <option value="ingredients_to_video">Ingredients (1 bước)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">Chuyển cảnh</label>
+                <select
+                  value={aiTransition}
+                  onChange={(e) => setAiTransition(e.target.value as TransitionType)}
+                  className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-1.5 py-1 text-[11px] text-slate-200"
+                >
+                  <option value="fade">Fade</option>
+                  <option value="dissolve">Dissolve</option>
+                  <option value="cut">Cut</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[10px] text-slate-400 mb-0.5">
+                Giọng đọc Tiếng Việt (chèn tự động vào Prompt Video)
+              </label>
+              <select
+                value={aiVoiceStyle}
+                onChange={(e) => setAiVoiceStyle(e.target.value as VietnameseVoiceStyle)}
+                className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-2 py-1.5 text-[11px] text-slate-200"
+              >
+                {VIETNAMESE_VOICE_OPTIONS.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <label className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={aiReplace}
+                onChange={(e) => setAiReplace(e.target.checked)}
+                className="accent-indigo-500"
+              />
+              <span>Thay thế các scene hiện có</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => void handleGeminiGenerate()}
+              disabled={isBusy || generatingAi || !topic.trim()}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:opacity-50 text-white text-xs font-medium cursor-pointer shadow-sm"
             >
-              {[3, 4, 5, 6, 8, 10, 12].map((n) => (
-                <option key={n} value={n}>
-                  {n} cảnh
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-[10px] text-slate-400 mb-0.5">Kiểu tạo</label>
-            <select
-              value={aiMode}
-              onChange={(e) => setAiMode(e.target.value as SceneMode)}
-              className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-1.5 py-1 text-[11px] text-slate-200"
+              {generatingAi ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Wand2 className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {generatingAi ? 'Gemini đang lên kịch bản...' : 'Đề xuất cảnh bằng Gemini'}
+              </span>
+            </button>
+          </>
+        ) : (
+          <div className="space-y-2.5">
+            {/* 2-Column Character + Product Upload */}
+            <div className="grid grid-cols-2 gap-2">
+              {/* Character images */}
+              <div className="rounded-lg border border-sky-500/30 bg-[#0D121F] p-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-sky-300">
+                    <UserRound className="w-3 h-3" />
+                    <span>Nhân vật ({project.characterMediaIds.length}/2)</span>
+                  </span>
+                  <label className="px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-[10px] text-sky-200 cursor-pointer">
+                    + Thêm
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      data-testid="character-upload-input"
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files && e.target.files.length > 0) {
+                          void onUploadCharacters(e.target.files);
+                          e.target.value = '';
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
+
+                {project.characterMediaIds.length === 0 ? (
+                  <label className="flex flex-col items-center justify-center gap-1 h-20 rounded-md border border-dashed border-[#2A344E] hover:border-sky-500/50 text-[10px] text-slate-400 text-center px-2 cursor-pointer">
+                    <ImagePlus className="w-4 h-4 text-sky-400/80" />
+                    <span>Thêm ảnh mẫu / KOL</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files && e.target.files.length > 0) {
+                          void onUploadCharacters(e.target.files);
+                          e.target.value = '';
+                        }
+                      }}
+                    />
+                  </label>
+                ) : (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {project.characterMediaIds.map((mId) => (
+                      <RefThumb
+                        key={mId}
+                        mediaId={mId}
+                        badge="NV"
+                        badgeClass="bg-sky-600/90 text-white"
+                        onRemove={(id) => void onRemoveCharacter(id)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Product / Object images */}
+              <div className="rounded-lg border border-pink-500/30 bg-[#0D121F] p-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-pink-300">
+                    <Package className="w-3 h-3" />
+                    <span>Sản phẩm ({project.productMediaIds.length}/3)</span>
+                  </span>
+                  <label className="px-1.5 py-0.5 rounded bg-pink-500/15 hover:bg-pink-500/25 border border-pink-500/30 text-[10px] text-pink-200 cursor-pointer">
+                    + Thêm
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      data-testid="product-upload-input"
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files && e.target.files.length > 0) {
+                          void onUploadProducts(e.target.files);
+                          e.target.value = '';
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
+
+                {project.productMediaIds.length === 0 ? (
+                  <label className="flex flex-col items-center justify-center gap-1 h-20 rounded-md border border-dashed border-[#2A344E] hover:border-pink-500/50 text-[10px] text-slate-400 text-center px-2 cursor-pointer">
+                    <Package className="w-4 h-4 text-pink-400/80" />
+                    <span>Thêm ảnh đồ vật / SP</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files && e.target.files.length > 0) {
+                          void onUploadProducts(e.target.files);
+                          e.target.value = '';
+                        }
+                      }}
+                    />
+                  </label>
+                ) : (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {project.productMediaIds.map((mId) => (
+                      <RefThumb
+                        key={mId}
+                        mediaId={mId}
+                        badge="SP"
+                        badgeClass="bg-pink-600/90 text-white"
+                        onRemove={(id) => void onRemoveProduct(id)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Reference TikTok Video (Option B) */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-300">
+                  <Film className="w-3 h-3 text-pink-400" />
+                  <span>Video TikTok mẫu (Tùy chọn — học nhịp dựng &amp; hook)</span>
+                </span>
+              </div>
+              {project.referenceVideoMediaId ? (
+                <RefVideoPreview
+                  mediaId={project.referenceVideoMediaId}
+                  onReplace={(file) => void onUploadReferenceVideo(file)}
+                  onRemove={() => void onRemoveReferenceVideo()}
+                />
+              ) : (
+                <label className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border border-dashed border-[#2E3752] hover:border-pink-500/50 bg-[#0D111C] text-[11px] text-slate-300 cursor-pointer">
+                  <Film className="w-3.5 h-3.5 text-pink-400 shrink-0" />
+                  <span>Tải Video mẫu TikTok (.mp4, .webm, .mov)</span>
+                  <input
+                    type="file"
+                    accept="video/*"
+                    data-testid="ref-video-upload-input"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        void onUploadReferenceVideo(f);
+                        e.target.value = '';
+                      }
+                    }}
+                  />
+                </label>
+              )}
+            </div>
+
+            {/* Product & Ad Brief */}
+            <div className="grid grid-cols-2 gap-1.5">
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">
+                  Tên sản phẩm (tuỳ chọn)
+                </label>
+                <input
+                  type="text"
+                  value={productName}
+                  onChange={(e) => setProductName(e.target.value)}
+                  onBlur={() => persistAdBriefPatch({ productName })}
+                  placeholder="Để trống AI tự đọc từ ảnh"
+                  className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-pink-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">
+                  Format quảng cáo
+                </label>
+                <select
+                  value={adFormat}
+                  onChange={(e) => {
+                    const nextFmt = e.target.value as TikTokAdFormat;
+                    setAdFormat(nextFmt);
+                    persistAdBriefPatch({ adFormat: nextFmt });
+                  }}
+                  className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-1.5 py-1 text-[11px] text-slate-200"
+                >
+                  {TIKTOK_AD_FORMAT_OPTIONS.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[10px] text-slate-400 mb-0.5">
+                Điểm nổi bật / Ưu đãi sản phẩm (USP)
+              </label>
+              <textarea
+                rows={2}
+                value={productHighlights}
+                onChange={(e) => setProductHighlights(e.target.value)}
+                onBlur={() => persistAdBriefPatch({ productHighlights })}
+                placeholder="VD: Giữ lạnh 12h, vỏ thép chống rỉ, hôm nay giảm 40% + freeship..."
+                className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-pink-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">
+                  Lời kêu gọi (CTA)
+                </label>
+                <input
+                  type="text"
+                  value={ctaText}
+                  onChange={(e) => setCtaText(e.target.value)}
+                  onBlur={() => persistAdBriefPatch({ ctaText })}
+                  placeholder="Bấm giỏ hàng góc trái!"
+                  className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-pink-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">
+                  Ghi chú bối cảnh (tuỳ chọn)
+                </label>
+                <input
+                  type="text"
+                  value={extraNotes}
+                  onChange={(e) => setExtraNotes(e.target.value)}
+                  placeholder="VD: Góc bàn làm việc sáng sủa"
+                  className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-pink-500"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">Số cảnh</label>
+                <select
+                  value={sceneCount}
+                  onChange={(e) => setSceneCount(Number(e.target.value))}
+                  className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-1.5 py-1 text-[11px] text-slate-200"
+                >
+                  {[3, 4, 5, 6, 8].map((n) => (
+                    <option key={n} value={n}>
+                      {n} cảnh (~{n * 8}s)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">Kiểu chạy Flow</label>
+                <select
+                  value={aiMode}
+                  onChange={(e) => setAiMode(e.target.value as SceneMode)}
+                  className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-1.5 py-1 text-[11px] text-slate-200"
+                >
+                  <option value="image_to_video">2 bước: Ảnh → Video</option>
+                  <option value="chain_last_frame">Nối frame cuối</option>
+                  <option value="ingredients_to_video">1 bước: Ingredients</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">Chuyển cảnh</label>
+                <select
+                  value={tiktokTransition}
+                  onChange={(e) => setTiktokTransition(e.target.value as TransitionType)}
+                  className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-1.5 py-1 text-[11px] text-slate-200"
+                >
+                  <option value="cut">Cut nhanh (TikTok)</option>
+                  <option value="fade">Fade</option>
+                  <option value="dissolve">Dissolve</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[10px] text-slate-400 mb-0.5">
+                Giọng đọc Tiếng Việt TikTok
+              </label>
+              <select
+                value={tiktokVoiceStyle}
+                onChange={(e) =>
+                  setTiktokVoiceStyle(e.target.value as VietnameseVoiceStyle)
+                }
+                className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-2 py-1.5 text-[11px] text-slate-200"
+              >
+                {VIETNAMESE_VOICE_OPTIONS.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <label className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={aiReplace}
+                onChange={(e) => setAiReplace(e.target.checked)}
+                className="accent-pink-500"
+              />
+              <span>Thay thế các scene hiện có</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => void handleTikTokAdGenerate()}
+              disabled={isBusy || generatingAi || !canGenerateTikTok}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-gradient-to-r from-pink-600 via-fuchsia-600 to-indigo-600 hover:from-pink-500 hover:via-fuchsia-500 hover:to-indigo-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer shadow-md"
             >
-              <option value="image_to_video">Ảnh → Video</option>
-              <option value="chain_last_frame">Nối frame cuối</option>
-            </select>
+              {generatingAi ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {generatingAi
+                  ? 'Gemini Vision đang phân tích & lên kịch bản...'
+                  : 'Tạo kịch bản TikTok (Gemini Vision)'}
+              </span>
+            </button>
           </div>
-          <div>
-            <label className="block text-[10px] text-slate-400 mb-0.5">Chuyển cảnh</label>
-            <select
-              value={aiTransition}
-              onChange={(e) => setAiTransition(e.target.value as TransitionType)}
-              className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-1.5 py-1 text-[11px] text-slate-200"
-            >
-              <option value="fade">Fade</option>
-              <option value="dissolve">Dissolve</option>
-              <option value="cut">Cut</option>
-            </select>
-          </div>
-        </div>
-
-        <div>
-          <label className="block text-[10px] text-slate-400 mb-0.5">
-            Giọng đọc Tiếng Việt (chèn tự động vào Prompt Video)
-          </label>
-          <select
-            value={aiVoiceStyle}
-            onChange={(e) => setAiVoiceStyle(e.target.value as VietnameseVoiceStyle)}
-            className="w-full bg-[#0E1320] border border-[#283149] rounded-lg px-2 py-1.5 text-[11px] text-slate-200"
-          >
-            {VIETNAMESE_VOICE_OPTIONS.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <label className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={aiReplace}
-            onChange={(e) => setAiReplace(e.target.checked)}
-            className="accent-indigo-500"
-          />
-          <span>Thay thế các scene hiện có</span>
-        </label>
-
-        <button
-          type="button"
-          onClick={() => void handleGeminiGenerate()}
-          disabled={isBusy || generatingAi || !topic.trim()}
-          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:opacity-50 text-white text-xs font-medium cursor-pointer shadow-sm"
-        >
-          {generatingAi ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : (
-            <Wand2 className="w-3.5 h-3.5" />
-          )}
-          <span>
-            {generatingAi ? 'Gemini đang lên kịch bản...' : 'Đề xuất cảnh bằng Gemini'}
-          </span>
-        </button>
+        )}
       </section>
 
       {/* Project config */}
@@ -350,7 +906,12 @@ export function ScriptTab({
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Tỉ lệ khung hình</label>
+            <label className="block text-[11px] text-slate-400 mb-1">
+              Tỉ lệ khung hình{' '}
+              {project.aspectRatio === '9:16' && (
+                <span className="text-[10px] text-pink-400 font-medium">· TikTok</span>
+              )}
+            </label>
             <select
               value={project.aspectRatio}
               disabled={isBusy}
@@ -360,7 +921,7 @@ export function ScriptTab({
               className="w-full bg-[#161B28] border border-[#262E43] rounded-lg px-2 py-1.5 text-xs text-slate-100"
             >
               <option value="16:9">16:9 Ngang</option>
-              <option value="9:16">9:16 Dọc</option>
+              <option value="9:16">9:16 Dọc (TikTok / Reels)</option>
             </select>
           </div>
           <div>
@@ -398,48 +959,82 @@ export function ScriptTab({
         </div>
       </section>
 
-      <div className="h-px bg-[#1E2436]" />
+      {!isTikTokMode && (
+        <>
+          <div className="h-px bg-[#1E2436]" />
 
-      {/* Reference Images */}
-      <section className="space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Ảnh tham chiếu (Nhân vật)
-          </span>
-          <label className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#1A2032] hover:bg-[#232B42] border border-[#2C354D] text-[11px] text-slate-200 cursor-pointer">
-            <ImagePlus className="w-3.5 h-3.5 text-indigo-400" />
-            <span>Thêm ảnh</span>
-            <input
-              type="file"
-              accept="image/*"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files && e.target.files.length > 0) {
-                  void onUploadReferences(e.target.files);
-                  e.target.value = '';
-                }
-              }}
-            />
-          </label>
-        </div>
+          {/* Reference Images (Character + Product unified in General mode) */}
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Ảnh tham chiếu (Nhân vật &amp; Đồ vật)
+              </span>
+              <div className="flex items-center gap-1">
+                <label className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#1A2032] hover:bg-[#232B42] border border-[#2C354D] text-[10px] text-sky-200 cursor-pointer">
+                  <UserRound className="w-3 h-3 text-sky-400" />
+                  <span>+ Nhân vật</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files.length > 0) {
+                        void onUploadCharacters(e.target.files);
+                        e.target.value = '';
+                      }
+                    }}
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#1A2032] hover:bg-[#232B42] border border-[#2C354D] text-[10px] text-pink-200 cursor-pointer">
+                  <Package className="w-3 h-3 text-pink-400" />
+                  <span>+ Sản phẩm</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files.length > 0) {
+                        void onUploadProducts(e.target.files);
+                        e.target.value = '';
+                      }
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
 
-        {project.referenceMediaIds.length === 0 ? (
-          <p className="text-[11px] text-slate-500">
-            Upload 1–3 ảnh nhân vật để Flow giữ đồng bộ ngoại hình giữa các cảnh.
-          </p>
-        ) : (
-          <div className="grid grid-cols-4 gap-1.5">
-            {project.referenceMediaIds.map((mId) => (
-              <RefThumb
-                key={mId}
-                mediaId={mId}
-                onRemove={(id) => void onRemoveReference(id)}
-              />
-            ))}
-          </div>
-        )}
-      </section>
+            {project.characterMediaIds.length === 0 &&
+            project.productMediaIds.length === 0 ? (
+              <p className="text-[11px] text-slate-500">
+                Upload 1–2 ảnh nhân vật và/hoặc 1–3 ảnh đồ vật/sản phẩm để Flow giữ đồng bộ ngoại hình giữa các cảnh.
+              </p>
+            ) : (
+              <div className="grid grid-cols-4 gap-1.5">
+                {project.characterMediaIds.map((mId) => (
+                  <RefThumb
+                    key={mId}
+                    mediaId={mId}
+                    badge="NV"
+                    badgeClass="bg-sky-600/90 text-white"
+                    onRemove={(id) => void onRemoveCharacter(id)}
+                  />
+                ))}
+                {project.productMediaIds.map((mId) => (
+                  <RefThumb
+                    key={mId}
+                    mediaId={mId}
+                    badge="SP"
+                    badgeClass="bg-pink-600/90 text-white"
+                    onRemove={(id) => void onRemoveProduct(id)}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+        </>
+      )}
 
       <div className="h-px bg-[#1E2436]" />
 
@@ -466,6 +1061,7 @@ export function ScriptTab({
           </label>
           {project.bgmMediaId && (
             <button
+              type="button"
               onClick={() => void onRemoveBgm()}
               className="p-1.5 rounded-lg border border-[#262E43] text-slate-400 hover:text-rose-400 cursor-pointer"
             >
@@ -503,7 +1099,12 @@ export function ScriptTab({
             }
             className="accent-indigo-500"
           />
-          <span>Ghép phụ đề từ "Lời thoại" lên video</span>
+          <span>
+            Ghép phụ đề từ &quot;Lời thoại&quot; lên video
+            {project.aspectRatio === '9:16' && (
+              <span className="text-[10px] text-pink-300 ml-1">(TikTok Safe-Zone)</span>
+            )}
+          </span>
         </label>
       </section>
 
@@ -534,6 +1135,7 @@ export function ScriptTab({
           >
             <option value="chain_last_frame">Nối frame cuối (liền mạch)</option>
             <option value="image_to_video">Ảnh riêng → Video</option>
+            <option value="ingredients_to_video">Ingredients (1 bước)</option>
             <option value="first_last_frame">Ảnh đầu + Ảnh cuối</option>
             <option value="text_to_video">Text → Video</option>
           </select>
@@ -559,6 +1161,7 @@ export function ScriptTab({
         </label>
 
         <button
+          type="button"
           onClick={() => void handleImport()}
           disabled={isBusy || importing || !scriptText.trim()}
           className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"

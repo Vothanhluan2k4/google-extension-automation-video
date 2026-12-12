@@ -1,4 +1,17 @@
-import type { AspectRatio, SceneMode, TransitionType } from './types';
+import {
+  blobToRawBase64,
+  extractReferenceVideoFrames,
+  resizeImageBlobForGemini,
+} from './media-engine';
+import type {
+  AspectRatio,
+  SceneAdBeat,
+  SceneMode,
+  SceneSubjectFocus,
+  TikTokAdBrief,
+  TikTokAdFormat,
+  TransitionType,
+} from './types';
 
 export interface GeminiModelOption {
   id: string;
@@ -9,6 +22,7 @@ export type VietnameseVoiceStyle =
   | 'vn-female-warm'
   | 'vn-male-story'
   | 'vn-cheerful'
+  | 'vn-tiktok-energetic'
   | 'vn-character-dialogue'
   | 'none';
 
@@ -21,6 +35,11 @@ export const VIETNAMESE_VOICE_OPTIONS: Array<{
     id: 'vn-female-warm',
     label: 'Nữ Việt Nam (ấm áp, tự nhiên)',
     promptDesc: 'warm, clear, expressive Vietnamese female narrator voice (Southern/Northern natural Vietnamese accent)',
+  },
+  {
+    id: 'vn-tiktok-energetic',
+    label: 'TikTok Review (nhanh, năng động, bắt tai)',
+    promptDesc: 'fast-paced, energetic, authentic young Vietnamese TikTok KOC/reviewer voice with natural excitement and persuasive rhythm',
   },
   {
     id: 'vn-male-story',
@@ -44,6 +63,37 @@ export const VIETNAMESE_VOICE_OPTIONS: Array<{
   },
 ];
 
+export const TIKTOK_AD_FORMAT_OPTIONS: Array<{
+  id: TikTokAdFormat;
+  label: string;
+  arcGuide: string;
+}> = [
+  {
+    id: 'ugc-review',
+    label: 'UGC Review / Trải nghiệm thật',
+    arcGuide:
+      'Hook catching attention in first 3 seconds -> Character naturally unboxing/holding and demonstrating the product in real life -> Close-up B-roll highlighting key benefits/texture -> Authentic reaction & strong TikTok Shop CTA.',
+  },
+  {
+    id: 'problem-solution',
+    label: 'Nỗi đau → Giải pháp (PAS)',
+    arcGuide:
+      'Relatable everyday pain-point hook -> Dramatic product reveal solving the problem -> Hands-on product demonstration & close-up proof -> Satisfied character holding product clearly to camera with CTA.',
+  },
+  {
+    id: 'unboxing-demo',
+    label: 'Đập hộp & Demo cận cảnh',
+    arcGuide:
+      'Exciting unboxing/first-impression hook -> Macro product B-roll showing packaging, texture, and build details -> Character actively using/testing the product -> Final verdict holding product with CTA.',
+  },
+  {
+    id: 'before-after',
+    label: 'So sánh Trước / Sau (Before - After)',
+    arcGuide:
+      'Striking "Before" situation hook -> Introducing and applying/using the product -> Clear close-up demonstration of transformation -> Glowing "After" result with character presenting product and CTA.',
+  },
+];
+
 export const GEMINI_MODELS: GeminiModelOption[] = [
   { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Khuyên dùng)' },
   { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash' },
@@ -56,6 +106,8 @@ export interface GeminiStoryboardScene {
   mode: SceneMode;
   transition: TransitionType;
   transitionDurationSec: number;
+  subjectFocus: SceneSubjectFocus;
+  adBeat: SceneAdBeat | null;
   imagePrompt: string;
   endImagePrompt: string;
   videoPrompt: string;
@@ -67,6 +119,7 @@ export interface GeminiStoryboardResult {
   stylePrompt: string;
   scenes: GeminiStoryboardScene[];
   usedModel?: string;
+  videoAnalysisMode?: 'inline-video' | 'keyframes' | 'none';
 }
 
 interface RawGeminiScene {
@@ -75,6 +128,8 @@ interface RawGeminiScene {
   videoPrompt?: unknown;
   narration?: unknown;
   transition?: unknown;
+  subjectFocus?: unknown;
+  adBeat?: unknown;
 }
 
 interface RawGeminiPayload {
@@ -118,6 +173,27 @@ function stripMarkdownFences(raw: string): string {
 function normalizeTransition(val: unknown, fallback: TransitionType): TransitionType {
   if (val === 'cut' || val === 'fade' || val === 'dissolve') return val;
   return fallback;
+}
+
+function normalizeSubjectFocus(
+  val: unknown,
+  fallback: SceneSubjectFocus = 'both'
+): SceneSubjectFocus {
+  if (val === 'both' || val === 'character' || val === 'product') return val;
+  return fallback;
+}
+
+function normalizeAdBeat(val: unknown): SceneAdBeat | null {
+  if (
+    val === 'hook' ||
+    val === 'problem' ||
+    val === 'demo' ||
+    val === 'benefit' ||
+    val === 'cta'
+  ) {
+    return val;
+  }
+  return null;
 }
 
 function modelSortScore(id: string): number {
@@ -445,6 +521,8 @@ export async function generateStoryboardWithGemini(params: {
       mode,
       transition: normalizeTransition(raw.transition, params.defaultTransition),
       transitionDurationSec: 0.5,
+      subjectFocus: normalizeSubjectFocus(raw.subjectFocus, 'both'),
+      adBeat: normalizeAdBeat(raw.adBeat),
       imagePrompt,
       endImagePrompt: '',
       videoPrompt,
@@ -461,6 +539,364 @@ export async function generateStoryboardWithGemini(params: {
       typeof parsed.stylePrompt === 'string' ? parsed.stylePrompt.trim() : '',
     scenes,
     usedModel: activeModel,
+  };
+}
+
+const MAX_INLINE_VIDEO_BYTES = 8 * 1024 * 1024;
+const INLINE_VIDEO_MIMES = new Set(['video/mp4', 'video/webm']);
+
+type GeminiContentPart =
+  | { text: string }
+  | { inlineData: { mimeType: string; data: string } };
+
+/**
+ * Generates a TikTok Product Ad storyboard using Gemini Vision (multimodal):
+ * - Visually inspects uploaded Character image(s) and Product/Object image(s)
+ * - Optionally analyzes a Reference TikTok Video (inline <= 8MB or extracted timestamped keyframes)
+ *   to replicate its hook, cut rhythm, camera angles, and storytelling energy with the user's Character + Product.
+ */
+export async function generateTikTokAdStoryboardWithGemini(params: {
+  apiKey: string;
+  model: string;
+  adBrief: TikTokAdBrief;
+  extraNotes?: string;
+  sceneCount: number;
+  aspectRatio: AspectRatio;
+  defaultMode: SceneMode;
+  defaultTransition: TransitionType;
+  voiceStyle?: VietnameseVoiceStyle;
+  characterBlobs: Blob[];
+  productBlobs: Blob[];
+  referenceVideoBlob?: Blob | null;
+}): Promise<GeminiStoryboardResult> {
+  const apiKey = params.apiKey.trim();
+  if (!apiKey) {
+    throw new Error('Vui lòng nhập Gemini API Key trong Cài đặt trước.');
+  }
+
+  const hasImages = params.characterBlobs.length > 0 || params.productBlobs.length > 0;
+  const hasBriefText = Boolean(
+    params.adBrief.productName.trim() ||
+      params.adBrief.productHighlights.trim() ||
+      params.extraNotes?.trim()
+  );
+  if (!hasImages && !hasBriefText) {
+    throw new Error(
+      'Vui lòng tải lên ít nhất 1 ảnh Nhân vật / Sản phẩm hoặc nhập thông tin sản phẩm.'
+    );
+  }
+
+  const sceneCount = Math.max(3, Math.min(10, Math.round(params.sceneCount || 4)));
+  let activeModel = (params.model || 'gemini-3.5-flash-lite').trim();
+  const voiceStyle: VietnameseVoiceStyle = params.voiceStyle ?? 'vn-tiktok-energetic';
+  const voiceOpt =
+    VIETNAMESE_VOICE_OPTIONS.find((v) => v.id === voiceStyle) ??
+    VIETNAMESE_VOICE_OPTIONS[0];
+  const includeVoice = voiceStyle !== 'none';
+  const formatOpt =
+    TIKTOK_AD_FORMAT_OPTIONS.find((f) => f.id === params.adBrief.adFormat) ??
+    TIKTOK_AD_FORMAT_OPTIONS[0];
+
+  const visualParts: GeminiContentPart[] = [];
+
+  for (let i = 0; i < Math.min(2, params.characterBlobs.length); i++) {
+    const resized = await resizeImageBlobForGemini(params.characterBlobs[i], 1024, 0.84);
+    visualParts.push({
+      text: `[CHARACTER / MODEL REFERENCE IMAGE #${i + 1}] — Inspect exact face, age, hair, outfit, and vibe of this presenter.`,
+    });
+    visualParts.push({
+      inlineData: { mimeType: resized.mimeType, data: resized.base64 },
+    });
+  }
+
+  for (let i = 0; i < Math.min(3, params.productBlobs.length); i++) {
+    const resized = await resizeImageBlobForGemini(params.productBlobs[i], 1024, 0.86);
+    visualParts.push({
+      text: `[PRODUCT / OBJECT REFERENCE IMAGE #${i + 1}] — Inspect exact shape, colors, logo/label details, material, and realistic hand-held scale of this product.`,
+    });
+    visualParts.push({
+      inlineData: { mimeType: resized.mimeType, data: resized.base64 },
+    });
+  }
+
+  const buildPromptText = (hasReferenceVideo: boolean, refVideoNote: string): string => {
+    const voiceRules = includeVoice
+      ? [
+          `- IMPORTANT VIETNAMESE TIKTOK AUDIO: Every scene MUST include spoken Vietnamese audio inside "videoPrompt" using ${voiceOpt.promptDesc}.`,
+          '- Keep each scene\'s "narration" punchy & conversational (10-18 Vietnamese words) matching fast TikTok pacing within an 8-second clip.',
+          voiceStyle === 'vn-character-dialogue'
+            ? `- In every scene's "videoPrompt", end with: Audio: The character speaks directly to camera in natural energetic Vietnamese (${voiceOpt.promptDesc}) with accurate lip-sync: "<exact Vietnamese narration text>". Subtle crisp product foley / room ambience, no English speech.`
+            : `- In every scene's "videoPrompt", end with: Audio: Energetic natural Vietnamese TikTok voiceover (${voiceOpt.promptDesc}) speaking in Vietnamese: "<exact Vietnamese narration text>". Subtle crisp product foley / ambient sound, no English speech.`,
+        ]
+      : [
+          '- Keep each scene\'s "narration" punchy (8-16 Vietnamese words) for TikTok on-screen subtitles.',
+          '- Focus "videoPrompt" on crisp ASMR/product foley sounds and natural visuals without spoken speech.',
+        ];
+
+    const refVideoSection = hasReferenceVideo
+      ? [
+          '',
+          'REFERENCE TIKTOK VIDEO CLONING RULES (CRITICAL):',
+          `- ${refVideoNote}`,
+          '- Study the reference video\'s exact hook energy, shot framing, camera angles, cut cadence, lighting vibe, and storytelling rhythm.',
+          '- NEVER copy the old actor/model or old product from the reference video.',
+          '- Recreate the winning TikTok ad structure and visual rhythm while 100% replacing the actor with OUR CHARACTER reference image(s) and replacing the advertised item with OUR PRODUCT reference image(s).',
+        ]
+      : [];
+
+    const subjectAvailabilityNote =
+      params.characterBlobs.length > 0 && params.productBlobs.length > 0
+        ? 'Both CHARACTER and PRODUCT reference images are provided. Use "both" for scenes where the character holds/uses/presents the product (at least half the scenes including Demo and CTA), "product" for macro B-roll product detail shots, and "character" only if a hook/problem shot shows the character before revealing the product.'
+        : params.productBlobs.length > 0
+          ? 'Only PRODUCT reference images are provided (no character reference photo). Design a consistent young Vietnamese TikTok creator in "stylePrompt", and use subjectFocus "product" on product-centric B-roll shots and "both" on creator-holding-product shots.'
+          : params.characterBlobs.length > 0
+            ? 'Only CHARACTER reference images are provided (no product photo). Describe the product consistently in "stylePrompt" from the brief, and use subjectFocus "both" or "character".'
+            : 'No reference images uploaded; define both a consistent Vietnamese TikTok creator and the exact product visuals in "stylePrompt".';
+
+    return [
+      'You are a top Vietnamese TikTok Shop creative director & Google Flow (Imagen + Veo) AI commercial prompt engineer.',
+      `Create a high-converting ${sceneCount}-scene TikTok Product Ad storyboard in ${params.aspectRatio} framing.`,
+      '',
+      'PRODUCT & CAMPAIGN BRIEF:',
+      `- Product Name: ${params.adBrief.productName.trim() || '(Identify accurately from the product reference image)'}`,
+      `- Key Highlights / USP: ${params.adBrief.productHighlights.trim() || '(Infer strongest visible selling points from the product image)'}`,
+      `- TikTok Ad Format: ${formatOpt.label} — ${formatOpt.arcGuide}`,
+      `- Desired CTA: ${params.adBrief.ctaText.trim() || 'Bấm ngay giỏ hàng góc trái để săn ưu đãi!'}`,
+      ...(params.extraNotes?.trim()
+        ? [`- Extra Creator Notes: ${params.extraNotes.trim()}`]
+        : []),
+      ...refVideoSection,
+      '',
+      'VISUAL CONSISTENCY & SUBJECT RULES:',
+      `- ${subjectAvailabilityNote}`,
+      '- In "stylePrompt", write an ultra-clear English Style Bible locking: (1) exact appearance of the CHARACTER from the character image (face, hairstyle, age, outfit), (2) exact appearance of the PRODUCT from the product image (shape, colors, packaging/logo details, material, realistic hand-held size), and (3) authentic TikTok creator lighting/camera style (crisp smartphone UGC commercial aesthetic, vibrant natural light, vertical 9:16 composition).',
+      '- In every scene\'s "imagePrompt": write detailed English still-frame instructions for Google Flow Imagen. Explicitly describe how the character holds/interacts with the exact product (label facing camera, natural finger grip, realistic scale, zero distortion) when subjectFocus is "both", or sharp commercial macro composition when subjectFocus is "product". NO camera motion verbs in imagePrompt.',
+      '- In every scene\'s "videoPrompt": write detailed English 8-second motion/camera instructions for Google Flow Veo/Omni (natural TikTok handheld energy, smooth gesture presenting product to lens, realistic product physics) + Vietnamese Audio directive.',
+      '',
+      'Return ONLY valid JSON matching this exact schema:',
+      '{',
+      '  "projectTitle": "string (catchy concise Vietnamese TikTok campaign title)",',
+      '  "stylePrompt": "string (English Visual Style Bible locking exact Character + exact Product + TikTok visual style)",',
+      '  "scenes": [',
+      '    {',
+      '      "title": "string (concise Vietnamese scene title, e.g. Cảnh 1: Hook gây tò mò)",',
+      '      "adBeat": "hook" | "problem" | "demo" | "benefit" | "cta",',
+      '      "subjectFocus": "both" | "character" | "product",',
+      '      "imagePrompt": "string (detailed English still-frame prompt for Flow Imagen)",',
+      '      "videoPrompt": "string (detailed English 8-second motion prompt + Audio directive for Flow Veo)",',
+      '      "narration": "string (punchy natural Vietnamese TikTok spoken script/subtitle, 10-18 words)",',
+      '      "transition": "cut" | "fade" | "dissolve"',
+      '    }',
+      '  ]',
+      '}',
+      '',
+      'Rules:',
+      `- Output exactly ${sceneCount} scenes starting with a scroll-stopping "hook" and ending with a clear "cta" featuring the product prominently.`,
+      `- Frame all compositions cleanly for ${params.aspectRatio} vertical TikTok viewing (keep face and product in upper/center 65% safe area, away from bottom caption & TikTok Shop cart overlay).`,
+      ...voiceRules,
+    ].join('\n');
+  };
+
+  let videoAnalysisMode: 'inline-video' | 'keyframes' | 'none' = 'none';
+  let videoPartsInline: GeminiContentPart[] | null = null;
+  let videoPartsKeyframes: GeminiContentPart[] | null = null;
+  let refVideoMetaNote = '';
+
+  const buildKeyframeParts = async (blob: Blob): Promise<GeminiContentPart[]> => {
+    const extracted = await extractReferenceVideoFrames(blob, 8, 512);
+    refVideoMetaNote = `Reference video analyzed via ${extracted.frames.length} chronological keyframes (total duration ~${extracted.durationSec}s, ${extracted.width}x${extracted.height}).`;
+    const parts: GeminiContentPart[] = [
+      {
+        text: `[REFERENCE TIKTOK VIDEO KEYFRAMES — ${extracted.durationSec}s, ${extracted.width}x${extracted.height}] Study shot pacing, framing, hook, and transitions across these timestamps:`,
+      },
+    ];
+    for (const f of extracted.frames) {
+      parts.push({ text: `Reference video frame at t=${f.timeSec}s:` });
+      parts.push({ inlineData: { mimeType: f.mimeType, data: f.base64 } });
+    }
+    return parts;
+  };
+
+  if (params.referenceVideoBlob) {
+    const canSendInline =
+      params.referenceVideoBlob.size <= MAX_INLINE_VIDEO_BYTES &&
+      INLINE_VIDEO_MIMES.has(params.referenceVideoBlob.type.toLowerCase());
+
+    if (canSendInline) {
+      const rawVid = await blobToRawBase64(params.referenceVideoBlob);
+      refVideoMetaNote =
+        'Full reference TikTok video clip is attached inline (including visual pacing and audio rhythm).';
+      videoPartsInline = [
+        {
+          text: '[REFERENCE TIKTOK VIDEO CLIP] Watch and listen to this reference video to clone its hook energy, cut timing, camera framing, and persuasive rhythm for our Character + Product:',
+        },
+        { inlineData: { mimeType: rawVid.mimeType, data: rawVid.base64 } },
+      ];
+      videoAnalysisMode = 'inline-video';
+    } else {
+      videoPartsKeyframes = await buildKeyframeParts(params.referenceVideoBlob);
+      videoAnalysisMode = 'keyframes';
+    }
+  }
+
+  const makeRequestBody = (
+    extraVideoParts: GeminiContentPart[] | null,
+    hasRefVideo: boolean
+  ) => ({
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          ...visualParts,
+          ...(extraVideoParts ?? []),
+          { text: buildPromptText(hasRefVideo, refVideoMetaNote) },
+        ],
+      },
+    ],
+    generationConfig: {
+      temperature: 0.72,
+      responseMimeType: 'application/json',
+    },
+  });
+
+  let result = await callGenerateContentResilient(
+    apiKey,
+    activeModel,
+    makeRequestBody(
+      videoPartsInline ?? videoPartsKeyframes,
+      Boolean(params.referenceVideoBlob)
+    )
+  );
+  activeModel = result.usedModel;
+
+  // Automatic fallback: if inline video was rejected with 400 (e.g. unsupported codec), extract JPEG keyframes and retry
+  if (!result.ok && result.status === 400 && videoPartsInline && params.referenceVideoBlob) {
+    videoPartsKeyframes = await buildKeyframeParts(params.referenceVideoBlob);
+    videoAnalysisMode = 'keyframes';
+    result = await callGenerateContentResilient(
+      apiKey,
+      activeModel,
+      makeRequestBody(videoPartsKeyframes, true)
+    );
+    activeModel = result.usedModel;
+  }
+
+  if (!result.ok) {
+    throw new Error(mapGeminiHttpError(result.status, result.rawBody));
+  }
+
+  let data: {
+    candidates?: Array<{
+      content?: { parts?: Array<{ text?: string }> };
+    }>;
+  };
+  try {
+    data = JSON.parse(result.rawBody);
+  } catch {
+    throw new Error('Phản hồi từ Gemini API không đúng định dạng JSON.');
+  }
+
+  const rawText = (data.candidates?.[0]?.content?.parts ?? [])
+    .map((p) => p.text ?? '')
+    .join('')
+    .trim();
+
+  if (!rawText) {
+    throw new Error('Gemini API không trả về nội dung kịch bản TikTok.');
+  }
+
+  let parsed: RawGeminiPayload;
+  try {
+    parsed = JSON.parse(stripMarkdownFences(rawText)) as RawGeminiPayload;
+  } catch {
+    throw new Error('Không phân tích được JSON storyboard TikTok do Gemini trả về.');
+  }
+
+  if (!Array.isArray(parsed.scenes) || parsed.scenes.length === 0) {
+    throw new Error('Gemini không trả về danh sách cảnh (scenes) hợp lệ.');
+  }
+
+  const defaultBeatOrder: SceneAdBeat[] = ['hook', 'problem', 'demo', 'benefit', 'cta'];
+
+  const scenes: GeminiStoryboardScene[] = parsed.scenes.map((item, idx, arr) => {
+    const raw = (item ?? {}) as RawGeminiScene;
+    const fallbackBeat: SceneAdBeat =
+      idx === 0
+        ? 'hook'
+        : idx === arr.length - 1
+          ? 'cta'
+          : defaultBeatOrder[Math.min(idx, defaultBeatOrder.length - 2)];
+    const adBeat = normalizeAdBeat(raw.adBeat) ?? fallbackBeat;
+    const defaultFocus: SceneSubjectFocus =
+      params.characterBlobs.length === 0 && params.productBlobs.length > 0
+        ? 'product'
+        : params.productBlobs.length === 0 && params.characterBlobs.length > 0
+          ? 'character'
+          : 'both';
+    const subjectFocus = normalizeSubjectFocus(raw.subjectFocus, defaultFocus);
+
+    const title =
+      typeof raw.title === 'string' && raw.title.trim()
+        ? raw.title.trim()
+        : `Cảnh ${idx + 1}`;
+    const fallbackTopic = params.adBrief.productName.trim() || 'TikTok product showcase';
+    const imagePrompt =
+      typeof raw.imagePrompt === 'string' && raw.imagePrompt.trim()
+        ? raw.imagePrompt.trim()
+        : fallbackTopic;
+    let videoPrompt =
+      typeof raw.videoPrompt === 'string' && raw.videoPrompt.trim()
+        ? raw.videoPrompt.trim()
+        : imagePrompt;
+    const narration = typeof raw.narration === 'string' ? raw.narration.trim() : '';
+
+    if (includeVoice && narration) {
+      const hasNarrationQuoted = videoPrompt.includes(narration);
+      const hasVietnameseCue = /vietnamese|tiếng việt/i.test(videoPrompt);
+      if (!hasNarrationQuoted || !hasVietnameseCue) {
+        const cleanBase = videoPrompt.replace(/\.+$/, '');
+        const audioDirective =
+          voiceStyle === 'vn-character-dialogue'
+            ? `Audio: The character speaks clearly in natural Vietnamese (${voiceOpt.promptDesc}) with matching lip movement: "${narration}". Subtle ambient sound effects, no English speech.`
+            : `Audio: Energetic natural Vietnamese TikTok voiceover (${voiceOpt.promptDesc}) speaking in Vietnamese: "${narration}". Subtle ambient sound effects, no English speech.`;
+        videoPrompt = `${cleanBase}. ${audioDirective}`;
+      }
+    }
+
+    const mode: SceneMode =
+      params.defaultMode === 'chain_last_frame'
+        ? idx === 0
+          ? 'image_to_video'
+          : 'chain_last_frame'
+        : params.defaultMode;
+
+    return {
+      title,
+      durationSec: 8,
+      mode,
+      transition: normalizeTransition(raw.transition, params.defaultTransition),
+      transitionDurationSec: 0.5,
+      subjectFocus,
+      adBeat,
+      imagePrompt,
+      endImagePrompt: '',
+      videoPrompt,
+      narration,
+    };
+  });
+
+  return {
+    projectTitle:
+      typeof parsed.projectTitle === 'string' && parsed.projectTitle.trim()
+        ? parsed.projectTitle.trim()
+        : params.adBrief.productName.trim()
+          ? `TikTok Ads — ${params.adBrief.productName.trim()}`
+          : 'Quảng cáo sản phẩm TikTok',
+    stylePrompt:
+      typeof parsed.stylePrompt === 'string' ? parsed.stylePrompt.trim() : '',
+    scenes,
+    usedModel: activeModel,
+    videoAnalysisMode,
   };
 }
 

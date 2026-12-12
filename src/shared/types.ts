@@ -4,7 +4,29 @@ export type SceneMode =
   | 'image_to_video'
   | 'chain_last_frame'
   | 'first_last_frame'
-  | 'text_to_video';
+  | 'text_to_video'
+  | 'ingredients_to_video';
+
+export type ProjectMode = 'general' | 'tiktok-ad';
+
+export type TikTokAdFormat =
+  | 'ugc-review'
+  | 'problem-solution'
+  | 'unboxing-demo'
+  | 'before-after';
+
+export type SceneSubjectFocus = 'both' | 'character' | 'product';
+
+export type SceneAdBeat = 'hook' | 'problem' | 'demo' | 'benefit' | 'cta';
+
+export type ReferenceImageRole = 'character' | 'product';
+
+export interface TikTokAdBrief {
+  productName: string;
+  productHighlights: string;
+  ctaText: string;
+  adFormat: TikTokAdFormat;
+}
 
 export type TransitionType = 'cut' | 'fade' | 'dissolve';
 
@@ -25,10 +47,15 @@ export interface Project {
   fps: 24 | 30;
   stylePrompt: string;
   provider: ProviderType;
+  projectMode: ProjectMode;
   bgmMediaId: string | null;
   bgmVolume: number;
   burnSubtitles: boolean;
   referenceMediaIds: string[];
+  characterMediaIds: string[];
+  productMediaIds: string[];
+  referenceVideoMediaId: string | null;
+  adBrief: TikTokAdBrief;
   finalVideoMediaId: string | null;
   finalVideoExt: 'mp4' | 'webm' | null;
   createdAt: string;
@@ -44,6 +71,8 @@ export interface Scene {
   mode: SceneMode;
   transition: TransitionType;
   transitionDurationSec: number;
+  subjectFocus: SceneSubjectFocus;
+  adBeat: SceneAdBeat | null;
   imagePrompt: string;
   endImagePrompt: string;
   videoPrompt: string;
@@ -148,12 +177,19 @@ export interface InspectDomResponse {
   error?: string;
 }
 
+export interface ReferenceMediaPayload {
+  dataUrl: string;
+  filename: string;
+  role?: ReferenceImageRole;
+}
+
 export interface PortImageRequest {
   type: 'RUN_IMAGE';
   requestId: string;
   prompt: string;
   aspectRatio: AspectRatio;
-  referenceDataUrls: Array<{ dataUrl: string; filename: string }>;
+  subjectFocus?: SceneSubjectFocus;
+  referenceDataUrls: ReferenceMediaPayload[];
   selectors: SelectorConfig;
   timeoutMs: number;
 }
@@ -164,9 +200,10 @@ export interface PortVideoRequest {
   mode: SceneMode;
   prompt: string;
   aspectRatio: AspectRatio;
+  subjectFocus?: SceneSubjectFocus;
   startFrameDataUrl?: { dataUrl: string; filename: string } | null;
   endFrameDataUrl?: { dataUrl: string; filename: string } | null;
-  referenceDataUrls: Array<{ dataUrl: string; filename: string }>;
+  referenceDataUrls: ReferenceMediaPayload[];
   selectors: SelectorConfig;
   timeoutMs: number;
 }
